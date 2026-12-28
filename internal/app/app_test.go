@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -20,11 +21,29 @@ import (
 type fakeEngine struct {
 	host string
 	list func(ctx context.Context, all bool) ([]container.Summary, error)
+
+	inspect      func(ctx context.Context, id string) (container.InspectResponse, error)
+	start        func(ctx context.Context, id string) error
+	stop         func(ctx context.Context, id string, timeout *int) error
+	restart      func(ctx context.Context, id string, timeout *int) error
+	remove       func(ctx context.Context, id string, opts docker.RemoveOptions) error
+	logs         func(ctx context.Context, id string, opts docker.LogOptions) (io.ReadCloser, error)
+	listImages   func(ctx context.Context, all bool) ([]image.Summary, error)
+	listVolumes  func(ctx context.Context) ([]volume.Volume, error)
+	listNetworks func(ctx context.Context) ([]network.Summary, error)
+	ping         func(ctx context.Context) (docker.PingInfo, error)
+	info         func(ctx context.Context) (system.Info, error)
+	removeImage  func(ctx context.Context, id string, opts docker.ImageRemoveOptions) error
+	pruneImages  func(ctx context.Context) (docker.PruneResult, error)
+	removeVolume func(ctx context.Context, name string, force bool) error
 }
 
 func (f *fakeEngine) Host() string { return f.host }
 func (f *fakeEngine) Close() error { return nil }
-func (f *fakeEngine) Ping(context.Context) (docker.PingInfo, error) {
+func (f *fakeEngine) Ping(ctx context.Context) (docker.PingInfo, error) {
+	if f.ping != nil {
+		return f.ping(ctx)
+	}
 	return docker.PingInfo{APIVersion: "1.56"}, nil
 }
 func (f *fakeEngine) ListContainers(ctx context.Context, all bool) ([]container.Summary, error) {
@@ -33,26 +52,84 @@ func (f *fakeEngine) ListContainers(ctx context.Context, all bool) ([]container.
 	}
 	return nil, nil
 }
-func (f *fakeEngine) Inspect(context.Context, string) (container.InspectResponse, error) {
+func (f *fakeEngine) Inspect(ctx context.Context, id string) (container.InspectResponse, error) {
+	if f.inspect != nil {
+		return f.inspect(ctx, id)
+	}
 	return container.InspectResponse{}, nil
 }
-func (f *fakeEngine) Start(context.Context, string) error         { return nil }
-func (f *fakeEngine) Stop(context.Context, string, *int) error    { return nil }
-func (f *fakeEngine) Restart(context.Context, string, *int) error { return nil }
-func (f *fakeEngine) Remove(context.Context, string, docker.RemoveOptions) error {
+func (f *fakeEngine) Start(ctx context.Context, id string) error {
+	if f.start != nil {
+		return f.start(ctx, id)
+	}
 	return nil
 }
-func (f *fakeEngine) Logs(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+func (f *fakeEngine) Stop(ctx context.Context, id string, timeout *int) error {
+	if f.stop != nil {
+		return f.stop(ctx, id, timeout)
+	}
+	return nil
+}
+func (f *fakeEngine) Restart(ctx context.Context, id string, timeout *int) error {
+	if f.restart != nil {
+		return f.restart(ctx, id, timeout)
+	}
+	return nil
+}
+func (f *fakeEngine) Remove(ctx context.Context, id string, opts docker.RemoveOptions) error {
+	if f.remove != nil {
+		return f.remove(ctx, id, opts)
+	}
+	return nil
+}
+func (f *fakeEngine) Logs(ctx context.Context, id string, opts docker.LogOptions) (io.ReadCloser, error) {
+	if f.logs != nil {
+		return f.logs(ctx, id, opts)
+	}
+	return io.NopCloser(strings.NewReader("")), nil
+}
+func (f *fakeEngine) ListImages(ctx context.Context, all bool) ([]image.Summary, error) {
+	if f.listImages != nil {
+		return f.listImages(ctx, all)
+	}
 	return nil, nil
 }
-func (f *fakeEngine) ListImages(context.Context, bool) ([]image.Summary, error) {
+func (f *fakeEngine) ListVolumes(ctx context.Context) ([]volume.Volume, error) {
+	if f.listVolumes != nil {
+		return f.listVolumes(ctx)
+	}
 	return nil, nil
 }
-func (f *fakeEngine) ListVolumes(context.Context) ([]volume.Volume, error) { return nil, nil }
-func (f *fakeEngine) ListNetworks(context.Context) ([]network.Summary, error) {
+func (f *fakeEngine) ListNetworks(ctx context.Context) ([]network.Summary, error) {
+	if f.listNetworks != nil {
+		return f.listNetworks(ctx)
+	}
 	return nil, nil
 }
-func (f *fakeEngine) Info(context.Context) (system.Info, error) { return system.Info{}, nil }
+func (f *fakeEngine) Info(ctx context.Context) (system.Info, error) {
+	if f.info != nil {
+		return f.info(ctx)
+	}
+	return system.Info{}, nil
+}
+func (f *fakeEngine) RemoveImage(ctx context.Context, id string, opts docker.ImageRemoveOptions) error {
+	if f.removeImage != nil {
+		return f.removeImage(ctx, id, opts)
+	}
+	return nil
+}
+func (f *fakeEngine) PruneImages(ctx context.Context) (docker.PruneResult, error) {
+	if f.pruneImages != nil {
+		return f.pruneImages(ctx)
+	}
+	return docker.PruneResult{}, nil
+}
+func (f *fakeEngine) RemoveVolume(ctx context.Context, name string, force bool) error {
+	if f.removeVolume != nil {
+		return f.removeVolume(ctx, name, force)
+	}
+	return nil
+}
 
 var sampleContainers = []container.Summary{
 	{ID: "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Names: []string{"/web"}, Image: "nginx:latest", State: "running", Status: "Up 2 hours"},

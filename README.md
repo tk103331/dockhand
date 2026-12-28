@@ -5,9 +5,31 @@ native UI — inspired by Docker Desktop and OrbStack. It is a single pure-Go
 binary with no cgo and no WebView: the interface is drawn by MyGo directly on
 the GPU.
 
-> **Status: 0.1.0 foundation.** The window is a placeholder that lists the
-> containers of the local Docker daemon. The full interface lands in the next
-> round.
+> **Status: 0.1.0.** Native views for containers, images, volumes and
+> networks, a container detail view with streamed logs and an inspect
+> summary, and a status bar with the daemon connection state and Docker
+> version.
+
+## Features
+
+- **Containers** — table with name, image, state, status and ports; filter
+  box; Start / Stop / Restart / Remove (with confirmation); Refresh.
+- **Container detail** — inspect summary (ID, image, created, state, ports,
+  environment size, mounts) and a live log viewer: last N lines (100–2000),
+  follow with Stop following / Follow, reload and retry, bounded at 5000
+  lines in memory.
+- **Images** — repository, tag, ID, size, created; filter box; Remove with
+  confirmation; Prune dangling images.
+- **Volumes** — name, driver, size when the daemon reports usage data,
+  created; filter box; Remove with confirmation.
+- **Networks** — name, driver, scope, ID, created.
+- **Navigation** — sidebar between the four lists, Back from the detail view.
+- **Status bar** — daemon connection state (Connected / Connecting… / Daemon
+  unreachable), Docker server version and API version, daemon endpoint and
+  app version.
+- **Error handling** — an unreachable daemon shows the resolved socket path
+  and a Retry button; every action reports its outcome in a dismissible
+  banner.
 
 ## Requirements
 
@@ -43,10 +65,14 @@ go tool mygo vet .               # go vet + native UI lifetime checks
 - `internal/docker` — `Engine` interface and the moby/moby client wrapper:
   socket resolution, API version negotiation, typed user-presentable errors
   (`*docker.Error` with a `Kind`), and the operations the UI needs (ping,
-  containers, logs, images, volumes, networks, system info)
-- `internal/app` — native UI state: the injected engine, container
-  loading / loaded / error state, asynchronous fetches published to the UI
-  thread via `Window.Update`, and the placeholder window
+  containers, logs with TTY-aware demultiplexing, images including remove and
+  prune, volumes including remove, networks, system info)
+- `internal/app` — native UI: injected engine, per-view load state,
+  asynchronous fetches published to the UI thread via `Window.Update`,
+  sidebar and status bar (`view.go`), the four list views
+  (`containers.go`, `images.go`, `volumes.go`, `networks.go`), the container
+  detail view (`container_detail.go`, `logs.go`) and confirmation dialogs
+  (`dialogs.go`)
 - `scripts/check-version.sh`, `.github/workflows/ci.yml` — version check and CI
 
 ## License

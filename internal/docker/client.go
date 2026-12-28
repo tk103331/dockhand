@@ -35,6 +35,22 @@ type RemoveOptions struct {
 	RemoveVolumes bool
 }
 
+// ImageRemoveOptions controls RemoveImage.
+type ImageRemoveOptions struct {
+	// Force removes the image even when a stopped container uses it.
+	Force bool
+	// PruneChildren also removes untagged parent layers.
+	PruneChildren bool
+}
+
+// PruneResult reports what PruneImages removed.
+type PruneResult struct {
+	// Deleted is the number of deleted or untagged image references.
+	Deleted int
+	// Reclaimed is the disk space freed, in bytes.
+	Reclaimed uint64
+}
+
 // LogOptions controls Logs. When neither Stdout nor Stderr is set, both are
 // requested.
 type LogOptions struct {
@@ -84,6 +100,12 @@ type Engine interface {
 	ListNetworks(ctx context.Context) ([]network.Summary, error)
 	// Info returns system-wide information about the daemon.
 	Info(ctx context.Context) (system.Info, error)
+	// RemoveImage deletes an image by ID or reference.
+	RemoveImage(ctx context.Context, id string, opts ImageRemoveOptions) error
+	// PruneImages removes dangling (untagged) images.
+	PruneImages(ctx context.Context) (PruneResult, error)
+	// RemoveVolume deletes a volume by name.
+	RemoveVolume(ctx context.Context, name string, force bool) error
 }
 
 // Options configures New.
@@ -344,6 +366,48 @@ func (c *Client) Info(ctx context.Context) (system.Info, error) {
 	return res.Info, nil
 }
 
+// RemoveImage implements Engine.
+func (c *Client) RemoveImage(ctx context.Context, id string, opts ImageRemoveOptions) error {
+	ctx, cancel, e := c.prepareID(ctx, "RemoveImage", id, c.unaryTimeout())
+	if e != nil {
+		return e
+	}
+	defer cancel()
+	_, err := c.cli.ImageRemove(ctx, id, client.ImageRemoveOptions{
+		Force:         opts.Force,
+		PruneChildren: opts.PruneChildren,
+	})
+	return c.wrap("RemoveImage", err)
+}
+
+// PruneImages implements Engine.
+func (c *Client) PruneImages(ctx context.Context) (PruneResult, error) {
+	ctx, cancel, e := c.prepare(ctx, "PruneImages", c.unaryTimeout())
+	if e != nil {
+		return PruneResult{}, e
+	}
+	defer cancel()
+	res, err := c.cli.ImagePrune(ctx, client.ImagePruneOptions{})
+	if err != nil {
+		return PruneResult{}, c.wrap("PruneImages", err)
+	}
+	return PruneResult{
+		Deleted:   len(res.Report.ImagesDeleted),
+		Reclaimed: res.Report.SpaceReclaimed,
+	}, nil
+}
+
+// RemoveVolume implements Engine.
+func (c *Client) RemoveVolume(ctx context.Context, name string, force bool) error {
+	ctx, cancel, e := c.prepareID(ctx, "RemoveVolume", name, c.unaryTimeout())
+	if e != nil {
+		return e
+	}
+	defer cancel()
+	_, err := c.cli.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: force})
+	return c.wrap("RemoveVolume", err)
+}
+
 // unaryTimeout is the default timeout for non-streaming requests, safe on a
 // nil or zero Client.
 func (c *Client) unaryTimeout() time.Duration {
@@ -394,7 +458,7 @@ func (c *Client) prepareID(ctx context.Context, op, id string, timeout time.Dura
 			Op:      op,
 			Kind:    KindInvalid,
 			Host:    c.host,
-			Message: "A container ID or name is required.",
+			Message: "An ID or name is required.",
 		}
 	}
 	return ctx, cancel, nil

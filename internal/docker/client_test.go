@@ -133,6 +133,16 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, `[{"Name":"bridge","Id":"net1","Driver":"bridge","Scope":"local"}]`)
 	case route == "/info" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"daemon-1","Containers":5,"ContainersRunning":5,"OperatingSystem":"OrbStack","ServerVersion":"29.8.2"}`)
+	case route == "/images/sha256:aaa" && r.Method == http.MethodDelete:
+		writeJSON(w, http.StatusOK, `[{"Untagged":"nginx:latest"},{"Deleted":"sha256:aaa"}]`)
+	case route == "/images/missing" && r.Method == http.MethodDelete:
+		writeErr(w, http.StatusNotFound, "No such image: missing")
+	case route == "/images/prune" && r.Method == http.MethodPost:
+		writeJSON(w, http.StatusOK, `{"ImagesDeleted":[{"Deleted":"sha256:old1"},{"Untagged":"old:latest"}],"SpaceReclaimed":2048}`)
+	case route == "/volumes/pgdata" && r.Method == http.MethodDelete:
+		w.WriteHeader(http.StatusNoContent)
+	case route == "/volumes/used" && r.Method == http.MethodDelete:
+		writeErr(w, http.StatusConflict, "volume is in use - [c1]")
 	default:
 		writeErr(w, http.StatusNotFound, "unhandled route: "+r.Method+" "+route)
 	}
@@ -214,9 +224,28 @@ func TestNegotiationAndAllOperations(t *testing.T) {
 	if err != nil || len(imgs) != 1 || imgs[0].ID != "sha256:aaa" {
 		t.Fatalf("ListImages = %+v, %v", imgs, err)
 	}
+	if err := c.RemoveImage(ctx, "sha256:aaa", ImageRemoveOptions{Force: true}); err != nil {
+		t.Fatalf("RemoveImage: %v", err)
+	}
+	if !d.hasRequest("DELETE /v1.56/images/sha256:aaa", "force=1") || !d.hasRequest("DELETE /v1.56/images/sha256:aaa", "noprune=1") {
+		t.Fatalf("RemoveImage query flags missing; requests: %v", d.full)
+	}
+	prune, err := c.PruneImages(ctx)
+	if err != nil || prune.Deleted != 2 || prune.Reclaimed != 2048 {
+		t.Fatalf("PruneImages = %+v, %v", prune, err)
+	}
+	if !d.hasRequest("POST /v1.56/images/prune", "") {
+		t.Fatalf("PruneImages request missing; requests: %v", d.full)
+	}
 	vols, err := c.ListVolumes(ctx)
 	if err != nil || len(vols) != 1 || vols[0].Name != "pgdata" {
 		t.Fatalf("ListVolumes = %+v, %v", vols, err)
+	}
+	if err := c.RemoveVolume(ctx, "pgdata", false); err != nil {
+		t.Fatalf("RemoveVolume: %v", err)
+	}
+	if !d.hasRequest("DELETE /v1.56/volumes/pgdata", "") {
+		t.Fatalf("RemoveVolume request missing; requests: %v", d.full)
 	}
 	nets, err := c.ListNetworks(ctx)
 	if err != nil || len(nets) != 1 || nets[0].Name != "bridge" {
@@ -278,6 +307,15 @@ func TestTypedErrorsFromDaemon(t *testing.T) {
 		t.Fatalf("Remove(c2) = %v (kind %v)", err, KindOf(err))
 	}
 
+	err = c.RemoveImage(ctx, "missing", ImageRemoveOptions{})
+	if KindOf(err) != KindNotFound || !strings.Contains(UserMessage(err), "No such image: missing") {
+		t.Fatalf("RemoveImage(missing) = %v (kind %v)", err, KindOf(err))
+	}
+	err = c.RemoveVolume(ctx, "used", false)
+	if KindOf(err) != KindConflict || !strings.Contains(UserMessage(err), "volume is in use") {
+		t.Fatalf("RemoveVolume(used) = %v (kind %v)", err, KindOf(err))
+	}
+
 	// Empty IDs are rejected before any request is sent.
 	if _, err := c.Inspect(ctx, "  "); KindOf(err) != KindInvalid {
 		t.Fatalf("Inspect(empty) kind = %v", KindOf(err))
@@ -287,6 +325,12 @@ func TestTypedErrorsFromDaemon(t *testing.T) {
 	}
 	if _, err := c.Logs(ctx, "", LogOptions{}); KindOf(err) != KindInvalid {
 		t.Fatalf("Logs(empty) kind = %v", KindOf(err))
+	}
+	if err := c.RemoveImage(ctx, "", ImageRemoveOptions{}); KindOf(err) != KindInvalid {
+		t.Fatalf("RemoveImage(empty) kind = %v", KindOf(err))
+	}
+	if err := c.RemoveVolume(ctx, "", false); KindOf(err) != KindInvalid {
+		t.Fatalf("RemoveVolume(empty) kind = %v", KindOf(err))
 	}
 }
 
@@ -311,6 +355,9 @@ func TestUnreachableDaemonEveryMethodReturnsTypedError(t *testing.T) {
 		"ListVolumes":    func() error { _, err := c.ListVolumes(ctx); return err },
 		"ListNetworks":   func() error { _, err := c.ListNetworks(ctx); return err },
 		"Info":           func() error { _, err := c.Info(ctx); return err },
+		"RemoveImage":    func() error { return c.RemoveImage(ctx, "sha256:aaa", ImageRemoveOptions{}) },
+		"PruneImages":    func() error { _, err := c.PruneImages(ctx); return err },
+		"RemoveVolume":   func() error { return c.RemoveVolume(ctx, "pgdata", false) },
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
