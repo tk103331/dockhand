@@ -50,6 +50,31 @@ func (a *App) startFollowing() {
 	a.loadLogs()
 }
 
+// scanLogLines reads log lines from reader, sending each to lines until the
+// context is canceled or the reader is exhausted. It always reports the final
+// scan error on readDone — including when the context is canceled mid-stream —
+// and closes lines on return, so a caller that drains lines until it closes can
+// then read readDone without ever blocking. readDone must be buffered.
+func scanLogLines(ctx context.Context, reader io.ReadCloser, lines chan<- string, readDone chan<- error) {
+	defer close(lines)
+	// Closing the reader on every exit path unblocks the demux goroutine
+	// (io.Pipe write) when the scan is canceled mid-stream.
+	defer reader.Close()
+	sc := bufio.NewScanner(reader)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	// Signal completion on every exit path: the ctx.Done branch below returns
+	// without scanning to EOF, so without this defer readDone would stay empty
+	// and a caller blocked on <-readDone would hang forever.
+	defer func() { readDone <- sc.Err() }()
+	for sc.Scan() {
+		select {
+		case lines <- sc.Text():
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 // loadLogs opens a new log stream for the detail view's container: the last
 // tail lines, following when LogsFollow is set. It clears the lines shown and
 // discards results of any previous stream.
@@ -111,22 +136,7 @@ func (a *App) loadLogs() {
 		reader := docker.LogReader(rc, tty)
 		lines := make(chan string)
 		readDone := make(chan error, 1)
-		go func() {
-			defer close(lines)
-			// Closing the reader on every exit path unblocks the demux
-			// goroutine (io.Pipe write) when the scan is canceled mid-stream.
-			defer reader.Close()
-			sc := bufio.NewScanner(reader)
-			sc.Buffer(make([]byte, 64*1024), 1024*1024)
-			for sc.Scan() {
-				select {
-				case lines <- sc.Text():
-				case <-ctx.Done():
-					return
-				}
-			}
-			readDone <- sc.Err()
-		}()
+		go scanLogLines(ctx, reader, lines, readDone)
 
 		flush := func(batch []string) {
 			if len(batch) == 0 {
