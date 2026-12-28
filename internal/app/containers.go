@@ -34,6 +34,7 @@ func (a *App) containersView(c *ui.Context) {
 		if a.containersState == LoadLoading {
 			ui.Spinner(c).Size(14, 14)
 		}
+		ui.PrimaryButton(c.Key("run-container"), "Run container").OnClick(a.openCreateForm)
 		ui.Button(c, "Refresh").OnClick(a.RefreshContainers)
 	})
 

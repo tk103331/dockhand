@@ -81,3 +81,47 @@ func click(t *testing.T, tt *ui.Tester, label string) {
 	}
 	tt.Frame()
 }
+
+// pumper drains queued posts on the test goroutine and runs each queued
+// background job once on its own goroutine, so tests of timers and streams
+// can advance real time while keeping UI state on the test goroutine.
+type pumper struct {
+	s       *threadedScheduler
+	started int
+}
+
+func newPumper(s *threadedScheduler) *pumper { return &pumper{s: s} }
+
+// step applies pending posts and starts background jobs queued so far.
+func (p *pumper) step() {
+	p.s.runPosts()
+	for p.started < p.s.jobCount() {
+		p.s.runJob(p.started)
+		p.started++
+	}
+}
+
+// until steps until cond holds or three seconds pass.
+func (p *pumper) until(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		p.step()
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// forDuration steps for d, so tickers can fire with nothing to wait for.
+func (p *pumper) forDuration(d time.Duration) {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		p.step()
+		time.Sleep(2 * time.Millisecond)
+	}
+}

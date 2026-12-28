@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -122,4 +123,71 @@ func TestLiveDaemon(t *testing.T) {
 		t.Fatalf("ListNetworks: %v", err)
 	}
 	t.Logf("images=%d volumes=%d networks=%d", len(imgs), len(vols), len(nets))
+}
+
+// TestLiveContainerCreateAndRemove creates a throwaway container from an
+// image already present on the local daemon, verifies it by Inspect, and
+// removes it again. It is skipped unless DOCKHAND_LIVE=1.
+func TestLiveContainerCreateAndRemove(t *testing.T) {
+	if os.Getenv("DOCKHAND_LIVE") == "" {
+		t.Skip("set DOCKHAND_LIVE=1 to test against the local Docker daemon")
+	}
+	host := ResolveHost()
+	c := New(Options{Host: host})
+	defer func() { _ = c.Close() }()
+	ctx := context.Background()
+
+	imgs, err := c.ListImages(ctx, false)
+	if err != nil {
+		t.Fatalf("ListImages: %v", err)
+	}
+	image := ""
+	for _, im := range imgs {
+		for _, tag := range im.RepoTags {
+			if tag == "redis:7.4-alpine" {
+				image = tag
+				break
+			}
+			if image == "" && tag != "" && !strings.Contains(tag, "<none>") {
+				image = tag
+			}
+		}
+		if image == "redis:7.4-alpine" {
+			break
+		}
+	}
+	if image == "" {
+		t.Skip("no local image available for the create round trip")
+	}
+
+	name := fmt.Sprintf("dockhand-live-test-%d", os.Getpid())
+	id, err := c.ContainerCreate(ctx, ContainerSpec{
+		Image:     image,
+		Name:      name,
+		Command:   []string{"true"},
+		Env:       []string{"DOCKHAND_LIVE=1"},
+		AutoStart: false,
+	})
+	if err != nil {
+		t.Fatalf("ContainerCreate(%s): %v", image, err)
+	}
+	defer func() {
+		if err := c.Remove(context.Background(), id, RemoveOptions{Force: true}); err != nil {
+			t.Errorf("cleanup Remove(%s): %v", id, err)
+		}
+	}()
+	ins, err := c.Inspect(ctx, id)
+	if err != nil {
+		t.Fatalf("Inspect(%s): %v", id, err)
+	}
+	if strings.TrimPrefix(ins.Name, "/") != name {
+		t.Fatalf("created container name = %q, want %q", ins.Name, name)
+	}
+	if ins.Config == nil || ins.Config.Image != image {
+		t.Fatalf("created container image = %+v, want %q", ins.Config, image)
+	}
+	if len(ins.Config.Env) == 0 || !strings.Contains(strings.Join(ins.Config.Env, "\n"), "DOCKHAND_LIVE=1") {
+		t.Fatalf("created container env = %v", ins.Config.Env)
+	}
+	t.Logf("created %s image=%s id=%s, removing", name, image, id[:12])
 }

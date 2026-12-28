@@ -1,0 +1,221 @@
+package app
+
+import (
+	"context"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/moby/moby/api/types/container"
+
+	"dockhand/internal/docker"
+)
+
+func TestParsePortLineAndEnvLines(t *testing.T) {
+	cases := []struct {
+		in   string
+		want docker.PortSpec
+	}{
+		{"8080:80", docker.PortSpec{HostPort: 8080, ContainerPort: 80}},
+		{"9090:90/udp", docker.PortSpec{HostPort: 9090, ContainerPort: 90, Protocol: "udp"}},
+		{":443", docker.PortSpec{HostPort: 0, ContainerPort: 443}},
+		{" 1270:127/tcp ", docker.PortSpec{HostPort: 1270, ContainerPort: 127, Protocol: "tcp"}},
+	}
+	for _, tc := range cases {
+		got, err := parsePortLine(tc.in)
+		if err != nil {
+			t.Errorf("parsePortLine(%q): %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parsePortLine(%q) = %+v, want %+v", tc.in, got, tc.want)
+		}
+	}
+	for _, bad := range []string{"8080", "0:80", "8080:0", "abc:80", "8080:80/http"} {
+		if _, err := parsePortLine(bad); err == nil {
+			t.Errorf("parsePortLine(%q) succeeded, want error", bad)
+		}
+	}
+	ports, err := parsePortLines("8080:80\n\n9090:90/udp\n")
+	if err != nil || len(ports) != 2 || ports[1].Protocol != "udp" {
+		t.Fatalf("parsePortLines = %+v, %v", ports, err)
+	}
+	env, err := parseEnvLines("A=1\n B=2 \n\n")
+	if err != nil || !reflect.DeepEqual(env, []string{"A=1", "B=2"}) {
+		t.Fatalf("parseEnvLines = %v, %v", env, err)
+	}
+	if _, err := parseEnvLines("NOEQUALS"); err == nil {
+		t.Fatal("parseEnvLines accepted a line without =")
+	}
+}
+
+func TestContainersRunDialogCreatesAndOpensDetail(t *testing.T) {
+	const newID = "c3cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	var gotSpec docker.ContainerSpec
+	createCalls := 0
+	listCalls := 0
+	engine := &fakeEngine{
+		host: "unix:///var/run/docker.sock",
+		list: func(context.Context, bool) ([]container.Summary, error) {
+			listCalls++
+			return viewTestContainers(), nil
+		},
+		inspect: func(_ context.Context, id string) (container.InspectResponse, error) {
+			ins := sampleInspect(true)
+			ins.ID = id
+			ins.Name = "/myalpine"
+			return ins, nil
+		},
+		logs: func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("")), nil
+		},
+		create: func(_ context.Context, spec docker.ContainerSpec) (string, error) {
+			createCalls++
+			gotSpec = spec
+			return newID, nil
+		},
+	}
+	a, tt := newContainersApp(t, engine)
+	a.RefreshContainers()
+	tt.Frame()
+	if !tt.HasText("Run container") {
+		t.Fatalf("Run container button missing; texts: %v", tt.Texts())
+	}
+	click(t, tt, "Run container")
+	if !a.create.Open || !tt.HasText("Create container") || !tt.HasText("Auto-start") {
+		t.Fatalf("create dialog not shown: open=%v texts=%v", a.create.Open, tt.Texts())
+	}
+	if !a.create.AutoStart {
+		t.Fatal("Auto-start should be checked by default")
+	}
+
+	click(t, tt, "Image")
+	tt.Type("alpine:latest")
+	tt.Frame()
+	click(t, tt, "Name (optional)")
+	tt.Type("myalpine")
+	tt.Frame()
+	click(t, tt, "Command")
+	tt.Type("sleep 60")
+	tt.Frame()
+	click(t, tt, "Environment variables")
+	tt.Type("A=1\nB=2")
+	tt.Frame()
+	click(t, tt, "Port mappings")
+	tt.Type("8080:80\n9090:90/udp")
+	tt.Frame()
+	if a.create.Image != "alpine:latest" || a.create.Name != "myalpine" ||
+		a.create.Command != "sleep 60" || a.create.Env != "A=1\nB=2" || a.create.Ports != "8080:80\n9090:90/udp" {
+		t.Fatalf("form fields = %+v", a.create)
+	}
+	click(t, tt, "Auto-start") // uncheck
+	if a.create.AutoStart {
+		t.Fatal("Auto-start checkbox did not toggle off")
+	}
+	click(t, tt, "Create container")
+
+	if createCalls != 1 {
+		t.Fatalf("ContainerCreate calls = %d, want 1", createCalls)
+	}
+	wantSpec := docker.ContainerSpec{
+		Image:     "alpine:latest",
+		Name:      "myalpine",
+		Command:   []string{"sleep", "60"},
+		Env:       []string{"A=1", "B=2"},
+		Ports:     []docker.PortSpec{{HostPort: 8080, ContainerPort: 80}, {HostPort: 9090, ContainerPort: 90, Protocol: "udp"}},
+		AutoStart: false,
+	}
+	if !reflect.DeepEqual(gotSpec, wantSpec) {
+		t.Fatalf("spec = %+v, want %+v", gotSpec, wantSpec)
+	}
+	if a.create.Open || a.create.Err != "" || a.create.Running {
+		t.Fatalf("dialog after create: %+v", a.create)
+	}
+	if a.Page() != pageDetail || a.detail.ID != newID {
+		t.Fatalf("page=%q detail.ID=%q, want detail of %q", a.Page(), a.detail.ID, newID)
+	}
+	if a.notice.text != "Created container myalpine." || !tt.HasText("Created container myalpine.") {
+		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	}
+	if listCalls < 2 {
+		t.Fatalf("container list not refreshed: calls = %d", listCalls)
+	}
+	if !tt.HasText("Inspect") || !tt.HasText("myalpine") {
+		t.Fatalf("new container detail not shown; texts: %v", tt.Texts())
+	}
+}
+
+func TestCreateFormValidationAndEngineError(t *testing.T) {
+	const errMsg = "Docker refused the request: no such image: nope:latest"
+	createCalls := 0
+	engine := &fakeEngine{
+		host: "unix:///x",
+		create: func(context.Context, docker.ContainerSpec) (string, error) {
+			createCalls++
+			return "", &docker.Error{Op: "ContainerCreate", Kind: docker.KindNotFound, Host: "unix:///x", Message: errMsg}
+		},
+	}
+	a, tt := newContainersApp(t, engine)
+	click(t, tt, "Run container")
+	click(t, tt, "Create container")
+	if createCalls != 0 {
+		t.Fatal("ContainerCreate called without an image")
+	}
+	if a.create.Err != "An image is required." || !tt.HasText("An image is required.") || !a.create.Open {
+		t.Fatalf("empty image: err=%q open=%v texts=%v", a.create.Err, a.create.Open, tt.Texts())
+	}
+
+	a.create.Image = "nope:latest"
+	a.create.Ports = "8080"
+	tt.Frame()
+	click(t, tt, "Create container")
+	if createCalls != 0 || !strings.Contains(a.create.Err, `port mapping line 1 "8080" is not valid: expected host:container`) || !tt.HasText(a.create.Err) {
+		t.Fatalf("bad port: err=%q calls=%d texts=%v", a.create.Err, createCalls, tt.Texts())
+	}
+
+	a.create.Ports = ""
+	a.create.Env = "BAD"
+	tt.Frame()
+	click(t, tt, "Create container")
+	if createCalls != 0 || !strings.Contains(a.create.Err, `environment line 1 "BAD" is not valid: expected KEY=value`) || !tt.HasText(a.create.Err) {
+		t.Fatalf("bad env: err=%q calls=%d", a.create.Err, createCalls)
+	}
+
+	a.create.Env = ""
+	tt.Frame()
+	click(t, tt, "Create container")
+	if createCalls != 1 {
+		t.Fatalf("ContainerCreate calls = %d, want 1", createCalls)
+	}
+	if a.create.Err != errMsg || !tt.HasText(errMsg) {
+		t.Fatalf("engine error not shown inline: err=%q texts=%v", a.create.Err, tt.Texts())
+	}
+	if !a.create.Open || a.create.Running {
+		t.Fatalf("dialog after engine error: %+v", a.create)
+	}
+
+	// Cancel closes the dialog without creating anything else.
+	click(t, tt, "Cancel")
+	if a.create.Open || a.create.Err != "" || tt.HasText("Create container") {
+		t.Fatalf("after Cancel: open=%v err=%q texts=%v", a.create.Open, a.create.Err, tt.Texts())
+	}
+	if createCalls != 1 {
+		t.Fatalf("ContainerCreate calls after Cancel = %d", createCalls)
+	}
+}
+
+func TestCreateFormNilEngineShowsInlineError(t *testing.T) {
+	a, tt := newContainersApp(t, &fakeEngine{host: "unix:///x"})
+	a.engine = nil
+	click(t, tt, "Run container")
+	a.create.Image = "alpine:latest"
+	tt.Frame()
+	click(t, tt, "Create container")
+	if a.create.Err != "Docker is not configured: no engine is available." || !tt.HasText(a.create.Err) {
+		t.Fatalf("err=%q texts=%v", a.create.Err, tt.Texts())
+	}
+	if !a.create.Open || a.create.Running {
+		t.Fatalf("dialog state: %+v", a.create)
+	}
+}

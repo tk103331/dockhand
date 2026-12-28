@@ -25,6 +25,7 @@ func (a *App) view(c *ui.Context) {
 		a.statusBar(c)
 	})
 	a.confirmDialog(c)
+	a.createDialog(c)
 }
 
 // mainPane draws the active page below the sidebar.
@@ -40,6 +41,8 @@ func (a *App) mainPane(c *ui.Context) {
 			a.volumesView(c)
 		case pageNetworks:
 			a.networksView(c)
+		case pageEvents:
+			a.eventsView(c)
 		default:
 			a.containersView(c)
 		}
@@ -84,6 +87,7 @@ func (a *App) sidebar(c *ui.Context) {
 						ui.Badge(c, strconv.Itoa(len(a.networks)))
 					}
 				})
+				ui.SidebarItem(c, string(pageEvents), nil, "Events")
 			})
 		}).Grow(1).Label("Views")
 		if sb.Changed() {
@@ -125,6 +129,7 @@ func (a *App) statusBar(c *ui.Context) {
 			ui.Text(c, "Docker daemon: "+host).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Tooltip(host)
 		}
 		ui.Spacer(c)
+		ui.Checkbox(c.Key("auto-refresh"), &a.autoRefresh, "Auto-refresh").FontSize(11.5).Height(20)
 		ui.Text(c, "Dockhand v"+a.version).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
 	})
 }

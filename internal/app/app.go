@@ -51,6 +51,7 @@ const (
 	pageImages     Page = "images"
 	pageVolumes    Page = "volumes"
 	pageNetworks   Page = "networks"
+	pageEvents     Page = "events"
 )
 
 // Options configures New.
@@ -110,6 +111,31 @@ type detailState struct {
 	LogsStreaming bool
 	LogsList      ui.ListState
 	logsCancel    context.CancelFunc
+
+	// Stats and one-shot exec state while the detail page is open.
+	stats statsState
+	exec  execState
+}
+
+// eventEntry is one row of the events view, numbered so its list key stays
+// stable as newer events are prepended.
+type eventEntry struct {
+	num int
+	ev  docker.Event
+}
+
+// createForm is the state of the Run container dialog.
+type createForm struct {
+	Open      bool
+	Image     string
+	Name      string
+	Command   string
+	Env       string // one KEY=value per line
+	Ports     string // one host:container mapping per line
+	AutoStart bool
+	Running   bool
+	Err       string
+	Seq       int
 }
 
 // App is the window's state and view.
@@ -181,6 +207,37 @@ type App struct {
 
 	// Container detail state.
 	detail detailState
+
+	// Events view state.
+	events          []eventEntry // newest first, at most maxEvents
+	eventsNextID    int
+	eventsState     LoadState
+	eventsErr       string
+	eventsErrKind   docker.Kind
+	eventsPaused    bool
+	eventsStreaming bool
+	eventsSeq       int
+	eventsCancel    context.CancelFunc
+	eventsList      ui.ListState
+
+	// Image pull state.
+	pullRef       string
+	pullActiveRef string
+	pullRunning   bool
+	pullProgress  float64
+	pullStatus    []string // last few progress lines, oldest first
+	pullErr       string
+	pullSeq       int
+	pullCancel    context.CancelFunc
+
+	// Run container dialog state.
+	create createForm
+
+	// Auto-refresh state.
+	autoRefresh     bool
+	refreshInterval time.Duration
+	refreshCancel   context.CancelFunc
+	statsInterval   time.Duration
 }
 
 // New creates an App. It never returns nil.
@@ -198,6 +255,7 @@ func New(opts Options) *App {
 		postFn:         opts.Post,
 		timeout:        timeout,
 		page:           pageContainers,
+		autoRefresh:    true,
 		pending:        map[string]string{},
 		pendingImg:     map[string]string{},
 		pendingVolumes: map[string]string{},
@@ -273,6 +331,7 @@ func (a *App) OpenWindow() {
 	}
 	a.RefreshStatus()
 	a.RefreshContainers()
+	a.startAutoRefresh()
 }
 
 // RefreshStatus pings the daemon and reads its version in the background.
@@ -324,7 +383,12 @@ func (a *App) RefreshStatus() {
 
 // RefreshContainers starts an asynchronous fetch of all containers and
 // returns immediately. Only the newest request's result is applied.
-func (a *App) RefreshContainers() {
+func (a *App) RefreshContainers() { a.refreshContainers(false) }
+
+// refreshContainers fetches the container list. A quiet refresh (the
+// auto-refresh ticker) keeps the loaded table on screen instead of flashing
+// the loading state.
+func (a *App) refreshContainers(quiet bool) {
 	a.containersSeq++
 	seq := a.containersSeq
 	if a.engine == nil {
@@ -335,7 +399,9 @@ func (a *App) RefreshContainers() {
 		a.invalidate()
 		return
 	}
-	a.containersState = LoadLoading
+	if !quiet || a.containersState != LoadLoaded {
+		a.containersState = LoadLoading
+	}
 	a.containersErr = ""
 	a.invalidate()
 
@@ -366,7 +432,11 @@ func (a *App) RefreshContainers() {
 }
 
 // RefreshImages starts an asynchronous fetch of the daemon's images.
-func (a *App) RefreshImages() {
+func (a *App) RefreshImages() { a.refreshImages(false) }
+
+// refreshImages fetches the image list; a quiet refresh keeps the loaded
+// table on screen while the new data is in flight.
+func (a *App) refreshImages(quiet bool) {
 	a.imagesSeq++
 	seq := a.imagesSeq
 	if a.engine == nil {
@@ -376,7 +446,9 @@ func (a *App) RefreshImages() {
 		a.invalidate()
 		return
 	}
-	a.imagesState = LoadLoading
+	if !quiet || a.imagesState != LoadLoaded {
+		a.imagesState = LoadLoading
+	}
 	a.imagesErr = ""
 	a.invalidate()
 
@@ -499,20 +571,35 @@ func (a *App) refreshPage(p Page) {
 		a.RefreshVolumes()
 	case pageNetworks:
 		a.RefreshNetworks()
+	case pageEvents:
+		a.startEvents()
 	}
+}
+
+// stopDetailActivity cancels the streams and pending work tied to the open
+// container detail view: the log stream, the stats poller and any running
+// exec. It runs on the UI thread.
+func (a *App) stopDetailActivity() {
+	a.stopLogs()
+	a.stopStatsPoll()
+	a.detail.LogsSeq++
+	a.detail.InspectSeq++
+	a.detail.exec.Seq++
+	a.detail.exec.Running = false
 }
 
 // navigate switches the main pane to p and refreshes its data.
 func (a *App) navigate(p Page) {
 	switch p {
-	case pageContainers, pageImages, pageVolumes, pageNetworks:
+	case pageContainers, pageImages, pageVolumes, pageNetworks, pageEvents:
 	default:
 		return
 	}
 	if a.page == pageDetail {
-		a.stopLogs()
-		a.detail.LogsSeq++
-		a.detail.InspectSeq++
+		a.stopDetailActivity()
+	}
+	if a.page == pageEvents {
+		a.stopEvents()
 	}
 	a.page = p
 	a.notice = notice{}
@@ -522,9 +609,7 @@ func (a *App) navigate(p Page) {
 // backToContainers closes the detail view and returns to the container list.
 func (a *App) backToContainers() {
 	if a.page == pageDetail {
-		a.stopLogs()
-		a.detail.LogsSeq++
-		a.detail.InspectSeq++
+		a.stopDetailActivity()
 	}
 	a.page = pageContainers
 	a.notice = notice{}
@@ -559,8 +644,22 @@ func (a *App) markClosed() {
 	a.daemonSeq++
 	a.detail.InspectSeq++
 	a.detail.LogsSeq++
+	a.detail.exec.Seq++
+	a.detail.exec.Running = false
 	a.confirm = nil
+	a.create.Open = false
+	a.create.Seq++
+	a.create.Running = false
 	a.stopLogs()
+	a.stopStatsPoll()
+	a.stopEvents()
+	a.stopAutoRefresh()
+	a.pullSeq++
+	if a.pullCancel != nil {
+		a.pullCancel()
+		a.pullCancel = nil
+	}
+	a.pullRunning = false
 }
 
 // runAsync runs background work without blocking the UI thread.

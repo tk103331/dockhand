@@ -20,7 +20,7 @@ var logTailOptions = []string{"100", "200", "500", "1000", "2000"}
 // openContainer switches to the detail view of a container and loads its
 // inspect summary and logs.
 func (a *App) openContainer(id, name string) {
-	a.stopLogs()
+	a.stopDetailActivity()
 	a.detail = detailState{
 		ID:         id,
 		Name:       name,
@@ -30,6 +30,7 @@ func (a *App) openContainer(id, name string) {
 	a.page = pageDetail
 	a.notice = notice{}
 	a.refreshDetail()
+	a.startStatsPoll()
 }
 
 // refreshDetail reloads the inspect summary of the container shown and
@@ -121,8 +122,16 @@ func (a *App) detailView(c *ui.Context) {
 		})
 		return
 	}
-	a.inspectSection(c)
-	a.logsSection(c)
+	ui.Row(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Gap(12).Children(func() {
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).FillHeight().Gap(10).Children(func() {
+			a.inspectSection(c)
+			a.logsSection(c)
+		})
+		ui.Column(c).Width(320).Shrink(0).FillHeight().Gap(10).Children(func() {
+			a.statsSection(c)
+			a.execSection(c)
+		})
+	})
 }
 
 // detailActions shows Start, Stop, Restart and Remove for the container open
