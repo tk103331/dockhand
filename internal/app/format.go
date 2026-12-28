@@ -61,6 +61,20 @@ func formatDuration(d time.Duration) string {
 	return strings.TrimSpace(b.String())
 }
 
+// formatUptime renders a running container's uptime from State.StartedAt, as
+// "2h 5m", or an em dash when the container is not running or the start time
+// is missing or unparsable.
+func formatUptime(st *container.State, now time.Time) string {
+	if st == nil || !st.Running {
+		return "—"
+	}
+	started, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(st.StartedAt))
+	if err != nil {
+		return "—"
+	}
+	return formatDuration(now.Sub(started))
+}
+
 // formatTimeRFC3339 renders an RFC 3339 timestamp from the daemon in UTC,
 // or returns it unchanged when it cannot be parsed.
 func formatTimeRFC3339(s string) string {

@@ -58,10 +58,10 @@ func (a *App) sidebar(c *ui.Context) {
 				ui.Text(c, "v"+a.version).FontSize(11).TextColor(t.TextMuted).SingleLine()
 			}
 		})
+		// The detail page keeps its own selection value ("detail"), which no
+		// sidebar item matches, so clicking "Containers" to go back fires
+		// Changed (a click on an already-selected item is otherwise a no-op).
 		sel := string(a.page)
-		if a.page == pageDetail {
-			sel = string(pageContainers)
-		}
 		sb := ui.Sidebar(c, &sel, func() {
 			ui.SidebarSection(c, "Docker", nil, func() {
 				ui.SidebarItem(c, string(pageContainers), nil, "Containers").Children(func() {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -101,11 +102,20 @@ func (a *App) loadLogs() {
 			return
 		}
 
+		// A contract-violating engine may return (nil, nil); treat that as an
+		// empty stream so Close and the scanner below stay safe.
+		if rc == nil {
+			rc = io.NopCloser(bytes.NewReader(nil))
+		}
+
 		reader := docker.LogReader(rc, tty)
 		lines := make(chan string)
 		readDone := make(chan error, 1)
 		go func() {
 			defer close(lines)
+			// Closing the reader on every exit path unblocks the demux
+			// goroutine (io.Pipe write) when the scan is canceled mid-stream.
+			defer reader.Close()
 			sc := bufio.NewScanner(reader)
 			sc.Buffer(make([]byte, 64*1024), 1024*1024)
 			for sc.Scan() {

@@ -84,7 +84,7 @@ func TestDetailShowsInspectSummaryAndLogs(t *testing.T) {
 		"Back", "web", "Inspect", "ID",
 		"c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"Image", "nginx:latest", "Created", "2026-01-02 03:04:05 UTC",
-		"State", "running (running)", "Ports", "8080->80/tcp",
+		"State", "running (running)", "Uptime", "Ports", "8080->80/tcp",
 		"Environment", "3 variables", "Mounts", "volume webdata → /data",
 		"Logs", "line one", "line two", "Stop following", "Reload logs",
 	} {
@@ -114,6 +114,23 @@ func TestDetailLogsEmpty(t *testing.T) {
 	}
 	if a.detail.LogsState != LoadLoaded {
 		t.Fatalf("logs state = %v", a.detail.LogsState)
+	}
+}
+
+// TestDetailLogsNilStreamDoesNotPanic is the regression test for the
+// contract-violating (nil, nil) from Engine.Logs: it must be treated as an
+// empty stream rather than panicking bufio.NewScanner.
+func TestDetailLogsNilStreamDoesNotPanic(t *testing.T) {
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		return nil, nil
+	})
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	if a.detail.LogsState != LoadLoaded {
+		t.Fatalf("logs state = %v, want LoadLoaded", a.detail.LogsState)
+	}
+	if !tt.HasText("No logs to show.") {
+		t.Fatalf("empty logs state not shown: %v", tt.Texts())
 	}
 }
 
@@ -326,5 +343,51 @@ func TestDetailLogsTailOption(t *testing.T) {
 	click(t, tt, "500")
 	if a.detail.LogsTail != "500" || tailSeen != "500" {
 		t.Fatalf("tail = %q, seen = %q; texts: %v", a.detail.LogsTail, tailSeen, tt.Texts())
+	}
+}
+
+// TestDetailRemoveReturnsToList is the regression test for removing the
+// container that is open in the detail view: it must return to the list
+// instead of re-inspecting a deleted container and stranding the user on a
+// not-found error.
+func TestDetailRemoveReturnsToList(t *testing.T) {
+	removed := false
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("log line\n")), nil
+	})
+	engine.remove = func(_ context.Context, id string, _ docker.RemoveOptions) error {
+		removed = true
+		return nil
+	}
+	engine.inspect = func(context.Context, string) (container.InspectResponse, error) {
+		if removed {
+			return container.InspectResponse{}, &docker.Error{Op: "Inspect", Kind: docker.KindNotFound, Host: "unix:///var/run/docker.sock", Message: "No such container: web"}
+		}
+		return sampleInspect(true), nil
+	}
+	engine.list = func(context.Context, bool) ([]container.Summary, error) {
+		if removed {
+			return nil, nil
+		}
+		return []container.Summary{{ID: "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Names: []string{"/web"}, Image: "nginx:latest", State: container.StateRunning, Status: "Up 2 hours"}}, nil
+	}
+
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+
+	click(t, tt, "Remove")
+	if a.confirm == nil {
+		t.Fatal("Remove did not open a confirmation")
+	}
+	click(t, tt, "Remove") // confirm the removal
+
+	if !removed {
+		t.Fatal("Remove was not called")
+	}
+	if a.page != pageContainers {
+		t.Fatalf("page = %q after removing the open container, want containers; texts: %v", a.page, tt.Texts())
+	}
+	if tt.HasText("Could not inspect container") {
+		t.Fatalf("stranded on a broken detail page after removal: %v", tt.Texts())
 	}
 }

@@ -35,6 +35,7 @@ func TestResolveHost(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := resolveHost(
+				"darwin",
 				func(string) string { return tc.dockerHost },
 				func() (string, error) { return home, nil },
 				func(p string) (os.FileInfo, error) {
@@ -53,11 +54,37 @@ func TestResolveHost(t *testing.T) {
 
 func TestResolveHostWithoutHome(t *testing.T) {
 	got := resolveHost(
+		"darwin",
 		func(string) string { return "" },
 		func() (string, error) { return "", errors.New("no home") },
 		func(string) (os.FileInfo, error) { t.Fatal("stat must not run without a home"); return nil, nil },
 	)
 	if got != "unix:///var/run/docker.sock" {
 		t.Fatalf("resolveHost = %q", got)
+	}
+}
+
+func TestResolveHostWindowsFallback(t *testing.T) {
+	got := resolveHost(
+		"windows",
+		func(string) string { return "" },
+		func() (string, error) { t.Fatal("homeDir must not run on windows"); return "", nil },
+		func(string) (os.FileInfo, error) { t.Fatal("stat must not run on windows"); return nil, nil },
+	)
+	if got != windowsPipe {
+		t.Fatalf("windows fallback = %q, want %q", got, windowsPipe)
+	}
+}
+
+func TestResolveHostWindowsKeepsDockerHost(t *testing.T) {
+	const custom = "npipe:////./pipe/custom_engine"
+	got := resolveHost(
+		"windows",
+		func(string) string { return custom },
+		func() (string, error) { t.Fatal("homeDir must not run"); return "", nil },
+		func(string) (os.FileInfo, error) { t.Fatal("stat must not run"); return nil, nil },
+	)
+	if got != custom {
+		t.Fatalf("windows DOCKER_HOST = %q, want %q", got, custom)
 	}
 }

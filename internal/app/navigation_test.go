@@ -128,6 +128,26 @@ func TestSidebarFromDetailStopsLogs(t *testing.T) {
 	sched.waitFor(t, "log cancel", canceled.Load)
 }
 
+// TestSidebarContainersFromDetailReturnsToList is the regression test for the
+// sidebar no-op: on the detail page the Containers item was pre-selected, so
+// clicking it did not fire Changed. It must return to the list.
+func TestSidebarContainersFromDetailReturnsToList(t *testing.T) {
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("log line\n")), nil
+	})
+	engine.listImages = func(context.Context, bool) ([]image.Summary, error) { return sampleImages(), nil }
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	if a.Page() != pageDetail {
+		t.Fatalf("page = %q", a.Page())
+	}
+
+	click(t, tt, "Containers")
+	if a.Page() != pageContainers {
+		t.Fatalf("page = %q after clicking Containers from detail; texts: %v", a.Page(), tt.Texts())
+	}
+}
+
 func TestStatusBarConnectedShowsDockerVersion(t *testing.T) {
 	engine := &fakeEngine{
 		host: "unix:///Users/ada/.orbstack/run/docker.sock",

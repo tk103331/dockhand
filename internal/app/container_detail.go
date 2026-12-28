@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
@@ -173,6 +174,7 @@ func (a *App) inspectSection(c *ui.Context) {
 				inspectRow(c, "Image", image, false)
 				inspectRow(c, "Created", formatTimeRFC3339(ins.Created), false)
 				inspectRow(c, "State", inspectStateLabel(ins.State), false)
+				inspectRow(c, "Uptime", formatUptime(ins.State, time.Now()), false)
 				inspectRow(c, "Ports", formatInspectPorts(ins.NetworkSettings), false)
 				env := 0
 				if ins.Config != nil {
@@ -251,9 +253,6 @@ func (a *App) logsSection(c *ui.Context) {
 		}
 		ui.Spacer(c)
 		ui.Text(c, "Lines").FontSize(12).TextColor(t.TextMuted).SingleLine()
-		if d.LogsTail == "" {
-			d.LogsTail = defaultLogTail
-		}
 		if ui.Select(c.Key("logs-tail"), &d.LogsTail, logTailOptions).Width(84).Height(26).Label("Log lines").Changed() {
 			a.loadLogs()
 		}
