@@ -1,0 +1,425 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/api/types/volume"
+	"github.com/moby/moby/client"
+)
+
+// DefaultTimeout bounds each non-streaming request when the caller's context
+// has no deadline of its own.
+const DefaultTimeout = 15 * time.Second
+
+// PingInfo is what the daemon reports about itself when pinged.
+type PingInfo struct {
+	APIVersion   string
+	OSType       string
+	Experimental bool
+}
+
+// RemoveOptions controls Remove.
+type RemoveOptions struct {
+	// Force kills a running container instead of refusing to remove it.
+	Force bool
+	// RemoveVolumes also removes the container's anonymous volumes.
+	RemoveVolumes bool
+}
+
+// LogOptions controls Logs. When neither Stdout nor Stderr is set, both are
+// requested.
+type LogOptions struct {
+	Stdout     bool
+	Stderr     bool
+	Follow     bool
+	Timestamps bool
+	Details    bool
+	// Tail is the number of lines from the end ("all" or "" for everything).
+	Tail string
+	// Since and Until are RFC 3339 timestamps or Unix timestamps (optional).
+	Since string
+	Until string
+}
+
+// Engine is the set of Docker operations Dockhand needs. Implementations are
+// safe for concurrent use, and every method returns a typed *Error when it
+// fails, including when the daemon is unreachable.
+type Engine interface {
+	// Host is the daemon endpoint this engine talks to.
+	Host() string
+	// Close releases the engine's resources.
+	Close() error
+
+	// Ping checks that the daemon is reachable and negotiates the API version.
+	Ping(ctx context.Context) (PingInfo, error)
+	// ListContainers lists running containers, or all containers when all is true.
+	ListContainers(ctx context.Context, all bool) ([]container.Summary, error)
+	// Inspect returns the full details of one container.
+	Inspect(ctx context.Context, id string) (container.InspectResponse, error)
+	// Start starts a stopped container.
+	Start(ctx context.Context, id string) error
+	// Stop stops a running container, waiting up to timeout seconds when set.
+	Stop(ctx context.Context, id string, timeout *int) error
+	// Restart restarts a container, waiting up to timeout seconds when set.
+	Restart(ctx context.Context, id string, timeout *int) error
+	// Remove deletes a container.
+	Remove(ctx context.Context, id string, opts RemoveOptions) error
+	// Logs opens the container's log stream. The caller reads and closes it;
+	// the stream is multiplexed (stdcopy) unless the container has a TTY.
+	Logs(ctx context.Context, id string, opts LogOptions) (io.ReadCloser, error)
+	// ListImages lists images, including intermediate ones when all is true.
+	ListImages(ctx context.Context, all bool) ([]image.Summary, error)
+	// ListVolumes lists volumes.
+	ListVolumes(ctx context.Context) ([]volume.Volume, error)
+	// ListNetworks lists networks.
+	ListNetworks(ctx context.Context) ([]network.Summary, error)
+	// Info returns system-wide information about the daemon.
+	Info(ctx context.Context) (system.Info, error)
+}
+
+// Options configures New.
+type Options struct {
+	// Host is the daemon endpoint. Empty resolves it with ResolveHost.
+	Host string
+	// Timeout bounds each non-streaming request that has no deadline of its
+	// own. Zero uses DefaultTimeout.
+	Timeout time.Duration
+}
+
+// Client is the Engine backed by github.com/moby/moby/client.
+//
+// A Client is always usable: when the endpoint is malformed or the daemon is
+// down, construction still succeeds and each operation returns a typed *Error.
+type Client struct {
+	host    string
+	cli     *client.Client
+	initErr *Error
+	timeout time.Duration
+}
+
+// New creates an Engine for the Docker daemon. It never returns nil and never
+// fails; endpoint and connection problems surface as *Error from each method.
+func New(opts Options) *Client {
+	host := strings.TrimSpace(opts.Host)
+	if host == "" {
+		host = ResolveHost()
+	} else {
+		host = normalizeHost(host)
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	c := &Client{host: host, timeout: timeout}
+	proto, addr, ok := strings.Cut(host, "://")
+	if !ok || proto == "" || addr == "" {
+		c.initErr = &Error{
+			Op:      "New",
+			Kind:    KindInvalid,
+			Host:    host,
+			Message: fmt.Sprintf("The Docker daemon endpoint %q is not valid.", host),
+			Err:     errors.New("endpoint must look like scheme://address, e.g. unix:///var/run/docker.sock"),
+		}
+		return c
+	}
+	cli, err := client.NewClientWithOpts(
+		client.WithHost(host),
+		client.WithAPIVersionNegotiation(),
+	)
+	if err != nil {
+		c.initErr = &Error{
+			Op:      "New",
+			Kind:    KindInvalid,
+			Host:    host,
+			Message: fmt.Sprintf("The Docker daemon endpoint %q is not valid.", host),
+			Err:     err,
+		}
+		return c
+	}
+	c.cli = cli
+	return c
+}
+
+// Host implements Engine.
+func (c *Client) Host() string {
+	if c == nil {
+		return ""
+	}
+	return c.host
+}
+
+// Close implements Engine.
+func (c *Client) Close() error {
+	if c == nil || c.cli == nil {
+		return nil
+	}
+	return c.cli.Close()
+}
+
+// Ping implements Engine.
+func (c *Client) Ping(ctx context.Context) (PingInfo, error) {
+	ctx, cancel, e := c.prepare(ctx, "Ping", c.unaryTimeout())
+	if e != nil {
+		return PingInfo{}, e
+	}
+	defer cancel()
+	res, err := c.cli.Ping(ctx, client.PingOptions{NegotiateAPIVersion: true})
+	if err != nil {
+		return PingInfo{}, c.wrap("Ping", err)
+	}
+	return PingInfo{
+		APIVersion:   res.APIVersion,
+		OSType:       res.OSType,
+		Experimental: res.Experimental,
+	}, nil
+}
+
+// ListContainers implements Engine.
+func (c *Client) ListContainers(ctx context.Context, all bool) ([]container.Summary, error) {
+	ctx, cancel, e := c.prepare(ctx, "ListContainers", c.unaryTimeout())
+	if e != nil {
+		return nil, e
+	}
+	defer cancel()
+	res, err := c.cli.ContainerList(ctx, client.ContainerListOptions{All: all})
+	if err != nil {
+		return nil, c.wrap("ListContainers", err)
+	}
+	return res.Items, nil
+}
+
+// Inspect implements Engine.
+func (c *Client) Inspect(ctx context.Context, id string) (container.InspectResponse, error) {
+	ctx, cancel, e := c.prepareID(ctx, "Inspect", id, c.unaryTimeout())
+	if e != nil {
+		return container.InspectResponse{}, e
+	}
+	defer cancel()
+	res, err := c.cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return container.InspectResponse{}, c.wrap("Inspect", err)
+	}
+	return res.Container, nil
+}
+
+// Start implements Engine.
+func (c *Client) Start(ctx context.Context, id string) error {
+	ctx, cancel, e := c.prepareID(ctx, "Start", id, c.unaryTimeout())
+	if e != nil {
+		return e
+	}
+	defer cancel()
+	_, err := c.cli.ContainerStart(ctx, id, client.ContainerStartOptions{})
+	return c.wrap("Start", err)
+}
+
+// Stop implements Engine.
+func (c *Client) Stop(ctx context.Context, id string, timeout *int) error {
+	ctx, cancel, e := c.prepareID(ctx, "Stop", id, waitTimeout(c.unaryTimeout(), timeout))
+	if e != nil {
+		return e
+	}
+	defer cancel()
+	_, err := c.cli.ContainerStop(ctx, id, client.ContainerStopOptions{Timeout: timeout})
+	return c.wrap("Stop", err)
+}
+
+// Restart implements Engine.
+func (c *Client) Restart(ctx context.Context, id string, timeout *int) error {
+	ctx, cancel, e := c.prepareID(ctx, "Restart", id, waitTimeout(c.unaryTimeout(), timeout))
+	if e != nil {
+		return e
+	}
+	defer cancel()
+	_, err := c.cli.ContainerRestart(ctx, id, client.ContainerRestartOptions{Timeout: timeout})
+	return c.wrap("Restart", err)
+}
+
+// Remove implements Engine.
+func (c *Client) Remove(ctx context.Context, id string, opts RemoveOptions) error {
+	ctx, cancel, e := c.prepareID(ctx, "Remove", id, c.unaryTimeout())
+	if e != nil {
+		return e
+	}
+	defer cancel()
+	_, err := c.cli.ContainerRemove(ctx, id, client.ContainerRemoveOptions{
+		Force:         opts.Force,
+		RemoveVolumes: opts.RemoveVolumes,
+	})
+	return c.wrap("Remove", err)
+}
+
+// Logs implements Engine. Logs is a stream, so it gets no default timeout; the
+// caller bounds it with ctx and closes the returned reader when done.
+func (c *Client) Logs(ctx context.Context, id string, opts LogOptions) (io.ReadCloser, error) {
+	ctx, _, e := c.prepareID(ctx, "Logs", id, 0)
+	if e != nil {
+		return nil, e
+	}
+	stdout, stderr := opts.Stdout, opts.Stderr
+	if !stdout && !stderr {
+		stdout, stderr = true, true
+	}
+	res, err := c.cli.ContainerLogs(ctx, id, client.ContainerLogsOptions{
+		ShowStdout: stdout,
+		ShowStderr: stderr,
+		Since:      opts.Since,
+		Until:      opts.Until,
+		Timestamps: opts.Timestamps,
+		Follow:     opts.Follow,
+		Tail:       opts.Tail,
+		Details:    opts.Details,
+	})
+	if err != nil {
+		return nil, c.wrap("Logs", err)
+	}
+	if res == nil {
+		return nil, &Error{Op: "Logs", Kind: KindUnknown, Host: c.host, Message: "The Docker daemon returned an empty log stream."}
+	}
+	return res, nil
+}
+
+// ListImages implements Engine.
+func (c *Client) ListImages(ctx context.Context, all bool) ([]image.Summary, error) {
+	ctx, cancel, e := c.prepare(ctx, "ListImages", c.unaryTimeout())
+	if e != nil {
+		return nil, e
+	}
+	defer cancel()
+	res, err := c.cli.ImageList(ctx, client.ImageListOptions{All: all})
+	if err != nil {
+		return nil, c.wrap("ListImages", err)
+	}
+	return res.Items, nil
+}
+
+// ListVolumes implements Engine.
+func (c *Client) ListVolumes(ctx context.Context) ([]volume.Volume, error) {
+	ctx, cancel, e := c.prepare(ctx, "ListVolumes", c.unaryTimeout())
+	if e != nil {
+		return nil, e
+	}
+	defer cancel()
+	res, err := c.cli.VolumeList(ctx, client.VolumeListOptions{})
+	if err != nil {
+		return nil, c.wrap("ListVolumes", err)
+	}
+	return res.Items, nil
+}
+
+// ListNetworks implements Engine.
+func (c *Client) ListNetworks(ctx context.Context) ([]network.Summary, error) {
+	ctx, cancel, e := c.prepare(ctx, "ListNetworks", c.unaryTimeout())
+	if e != nil {
+		return nil, e
+	}
+	defer cancel()
+	res, err := c.cli.NetworkList(ctx, client.NetworkListOptions{})
+	if err != nil {
+		return nil, c.wrap("ListNetworks", err)
+	}
+	return res.Items, nil
+}
+
+// Info implements Engine.
+func (c *Client) Info(ctx context.Context) (system.Info, error) {
+	ctx, cancel, e := c.prepare(ctx, "Info", c.unaryTimeout())
+	if e != nil {
+		return system.Info{}, e
+	}
+	defer cancel()
+	res, err := c.cli.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		return system.Info{}, c.wrap("Info", err)
+	}
+	return res.Info, nil
+}
+
+// unaryTimeout is the default timeout for non-streaming requests, safe on a
+// nil or zero Client.
+func (c *Client) unaryTimeout() time.Duration {
+	if c == nil || c.timeout <= 0 {
+		return DefaultTimeout
+	}
+	return c.timeout
+}
+
+// prepare validates the receiver and context and applies the default timeout
+// to unary calls.
+func (c *Client) prepare(ctx context.Context, op string, timeout time.Duration) (context.Context, context.CancelFunc, *Error) {
+	if c == nil || c.initErr != nil || c.cli == nil {
+		e := &Error{Op: op, Kind: KindUnavailable, Message: "Docker is not available: the engine client was not initialized."}
+		if c != nil {
+			e.Host = c.host
+			if c.initErr != nil {
+				e.Kind = c.initErr.Kind
+				e.Message = c.initErr.Message
+				e.Err = c.initErr
+				e.Op = op
+				e.Host = c.host
+			}
+		}
+		return nil, nil, e
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout > 0 {
+		if _, ok := ctx.Deadline(); !ok {
+			ctx, cancel := context.WithTimeout(ctx, timeout)
+			return ctx, cancel, nil
+		}
+	}
+	return ctx, func() {}, nil
+}
+
+// prepareID is prepare plus the shared check that a container ID was given.
+func (c *Client) prepareID(ctx context.Context, op, id string, timeout time.Duration) (context.Context, context.CancelFunc, *Error) {
+	ctx, cancel, e := c.prepare(ctx, op, timeout)
+	if e != nil {
+		return ctx, cancel, e
+	}
+	if strings.TrimSpace(id) == "" {
+		cancel()
+		return nil, nil, &Error{
+			Op:      op,
+			Kind:    KindInvalid,
+			Host:    c.host,
+			Message: "A container ID or name is required.",
+		}
+	}
+	return ctx, cancel, nil
+}
+
+func (c *Client) wrap(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	host := ""
+	if c != nil {
+		host = c.host
+	}
+	return classify(op, host, err)
+}
+
+// waitTimeout leaves headroom beyond a stop/restart grace period so the
+// request context does not expire before the daemon's own timeout does.
+func waitTimeout(base time.Duration, timeout *int) time.Duration {
+	if timeout == nil || *timeout <= 0 {
+		return base
+	}
+	d := time.Duration(*timeout)*time.Second + 10*time.Second
+	if d > base {
+		return d
+	}
+	return base
+}

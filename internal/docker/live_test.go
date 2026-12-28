@@ -1,0 +1,68 @@
+package docker
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+
+	mobyclient "github.com/moby/moby/client"
+)
+
+// TestLiveDaemon exercises the real local Docker daemon through ResolveHost.
+// It is skipped unless DOCKHAND_LIVE=1 so CI and machines without Docker stay
+// green: DOCKHAND_LIVE=1 go test -count=1 -v -run TestLiveDaemon ./internal/docker
+func TestLiveDaemon(t *testing.T) {
+	if os.Getenv("DOCKHAND_LIVE") == "" {
+		t.Skip("set DOCKHAND_LIVE=1 to test against the local Docker daemon")
+	}
+	host := ResolveHost()
+	c := New(Options{Host: host})
+	defer func() { _ = c.Close() }()
+	ctx := context.Background()
+
+	ping, err := c.Ping(ctx)
+	if err != nil {
+		t.Fatalf("Ping %s: %v", host, err)
+	}
+	t.Logf("host=%s daemon-api=%s ostype=%s experimental=%v", host, ping.APIVersion, ping.OSType, ping.Experimental)
+	t.Logf("negotiated client-api=%s (client max=%s)", c.cli.ClientVersion(), mobyclient.MaxAPIVersion)
+
+	info, err := c.Info(ctx)
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	t.Logf("server=%s os=%s containers=%d running=%d", info.ServerVersion, info.OperatingSystem, info.Containers, info.ContainersRunning)
+
+	cs, err := c.ListContainers(ctx, true)
+	if err != nil {
+		t.Fatalf("ListContainers: %v", err)
+	}
+	if len(cs) == 0 {
+		t.Fatal("ListContainers returned no containers")
+	}
+	for i, ct := range cs {
+		name := ""
+		if len(ct.Names) > 0 {
+			name = strings.TrimPrefix(ct.Names[0], "/")
+		}
+		id := ct.ID
+		if len(id) > 12 {
+			id = id[:12]
+		}
+		t.Logf("container[%d] id=%s name=%s image=%s state=%s status=%q", i, id, name, ct.Image, ct.State, ct.Status)
+	}
+	imgs, err := c.ListImages(ctx, false)
+	if err != nil {
+		t.Fatalf("ListImages: %v", err)
+	}
+	vols, err := c.ListVolumes(ctx)
+	if err != nil {
+		t.Fatalf("ListVolumes: %v", err)
+	}
+	nets, err := c.ListNetworks(ctx)
+	if err != nil {
+		t.Fatalf("ListNetworks: %v", err)
+	}
+	t.Logf("images=%d volumes=%d networks=%d", len(imgs), len(vols), len(nets))
+}
