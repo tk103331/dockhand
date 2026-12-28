@@ -1,0 +1,15 @@
+{
+  "name": "Dockhand",
+  "slug": "dockhand",
+  "identifier": "dev.dockhand.app",
+  "version": "0.1.0",
+  "out": "build",
+  "copyright": "© 2026 Dockhand",
+  "linux": {
+    "webview": false
+  },
+  "updates": {
+    "publicKey": "3+eKM2CLhTzWO9xDJqoBPtGjTKiH1o7TnUsg1SBN7NU=",
+    "github": "tk103331/dockhand"
+  }
+}

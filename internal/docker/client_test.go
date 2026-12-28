@@ -1,0 +1,480 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeDaemon is a minimal Docker Engine API over httptest. apiVersion is what
+// it reports on /_ping; every other route must arrive under /v<apiVersion>.
+type fakeDaemon struct {
+	apiVersion string
+	mu         sync.Mutex
+	requests   []string      // "METHOD /path" for API version checks
+	full       []string      // "METHOD /path?query" for query checks
+	slow       chan struct{} // when non-nil, /containers/json blocks until closed or the request is canceled
+}
+
+func (d *fakeDaemon) record(r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.requests = append(d.requests, r.Method+" "+r.URL.Path)
+	d.full = append(d.full, r.Method+" "+r.URL.RequestURI())
+}
+
+func (d *fakeDaemon) seen() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.requests...)
+}
+
+// hasRequest reports whether any request matched method+URI has the given
+// substring in its query string.
+func (d *fakeDaemon) hasRequest(methodAndPath, queryPart string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, req := range d.full {
+		path, query, _ := strings.Cut(req, "?")
+		if path == methodAndPath && strings.Contains(query, queryPart) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeJSON(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
+}
+
+func writeErr(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, `{"message":`+quote(message)+`}`)
+}
+
+func quote(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+}
+
+func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.record(r)
+	p := r.URL.Path
+	prefix := "/v" + d.apiVersion
+	if p == "/_ping" || p == prefix+"/_ping" {
+		w.Header().Set("Api-Version", d.apiVersion)
+		w.Header().Set("Ostype", "linux")
+		w.Header().Set("Docker-Experimental", "true")
+		w.Header().Set("Builder-Version", "2")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.WriteString(w, "OK")
+		}
+		return
+	}
+	if !strings.HasPrefix(p, prefix+"/") {
+		writeErr(w, http.StatusNotFound, "page not found: "+p)
+		return
+	}
+	route := strings.TrimPrefix(p, prefix)
+	switch {
+	case route == "/containers/json" && r.Method == http.MethodGet:
+		if d.slow != nil {
+			select {
+			case <-d.slow:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if r.URL.Query().Get("all") == "1" {
+			writeJSON(w, http.StatusOK, `[
+				{"Id":"c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Names":["/web"],"Image":"nginx:latest","State":"running","Status":"Up 2 hours"},
+				{"Id":"c2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Names":["/db"],"Image":"postgres:16","State":"exited","Status":"Exited (0) 1 hour ago"}
+			]`)
+			return
+		}
+		writeJSON(w, http.StatusOK, `[
+			{"Id":"c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Names":["/web"],"Image":"nginx:latest","State":"running","Status":"Up 2 hours"}
+		]`)
+	case route == "/containers/c1/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"Id":"c1","Name":"/web","Image":"nginx:latest","State":{"Status":"running","Running":true}}`)
+	case route == "/containers/missing/json" && r.Method == http.MethodGet:
+		writeErr(w, http.StatusNotFound, "No such container: missing")
+	case route == "/containers/boom/json" && r.Method == http.MethodGet:
+		writeErr(w, http.StatusInternalServerError, "boom")
+	case route == "/containers/c1/start" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusNoContent)
+	case route == "/containers/c2/start" && r.Method == http.MethodPost:
+		writeErr(w, http.StatusConflict, "container c2 is already running")
+	case route == "/containers/c1/stop" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusNoContent)
+	case route == "/containers/c1/restart" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusNoContent)
+	case route == "/containers/c1" && r.Method == http.MethodDelete:
+		w.WriteHeader(http.StatusNoContent)
+	case route == "/containers/c2" && r.Method == http.MethodDelete:
+		writeErr(w, http.StatusConflict, "You cannot remove a running container c2")
+	case route == "/containers/c1/logs" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "application/vnd.docker.raw-stream")
+		_, _ = io.WriteString(w, "line one\nline two\n")
+	case route == "/images/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `[{"Id":"sha256:aaa","RepoTags":["nginx:latest"],"Size":142000000}]`)
+	case route == "/volumes" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"Volumes":[{"Name":"pgdata","Driver":"local","Mountpoint":"/var/lib/docker/volumes/pgdata/_data"}],"Warnings":null}`)
+	case route == "/networks" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `[{"Name":"bridge","Id":"net1","Driver":"bridge","Scope":"local"}]`)
+	case route == "/info" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"ID":"daemon-1","Containers":5,"ContainersRunning":5,"OperatingSystem":"OrbStack","ServerVersion":"29.8.2"}`)
+	case route == "/images/sha256:aaa" && r.Method == http.MethodDelete:
+		writeJSON(w, http.StatusOK, `[{"Untagged":"nginx:latest"},{"Deleted":"sha256:aaa"}]`)
+	case route == "/images/missing" && r.Method == http.MethodDelete:
+		writeErr(w, http.StatusNotFound, "No such image: missing")
+	case route == "/images/prune" && r.Method == http.MethodPost:
+		writeJSON(w, http.StatusOK, `{"ImagesDeleted":[{"Deleted":"sha256:old1"},{"Untagged":"old:latest"}],"SpaceReclaimed":2048}`)
+	case route == "/volumes/pgdata" && r.Method == http.MethodDelete:
+		w.WriteHeader(http.StatusNoContent)
+	case route == "/volumes/used" && r.Method == http.MethodDelete:
+		writeErr(w, http.StatusConflict, "volume is in use - [c1]")
+	default:
+		writeErr(w, http.StatusNotFound, "unhandled route: "+r.Method+" "+route)
+	}
+}
+
+func newFakeClient(t *testing.T, apiVersion string) (*Client, *fakeDaemon) {
+	t.Helper()
+	d := &fakeDaemon{apiVersion: apiVersion}
+	srv := httptest.NewServer(d)
+	t.Cleanup(srv.Close)
+	c := New(Options{Host: "tcp://" + srv.Listener.Addr().String(), Timeout: 5 * time.Second})
+	t.Cleanup(func() { _ = c.Close() })
+	return c, d
+}
+
+// TestNegotiationAndAllOperations runs every Engine method against the fake
+// daemon while it reports API 1.56 (OrbStack's), one lower than the client's
+// maximum 1.57, and checks requests were downgraded to /v1.56.
+func TestNegotiationAndAllOperations(t *testing.T) {
+	ctx := context.Background()
+	c, d := newFakeClient(t, "1.56")
+
+	ping, err := c.Ping(ctx)
+	if err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+	if ping.APIVersion != "1.56" || ping.OSType != "linux" || !ping.Experimental {
+		t.Fatalf("Ping = %+v", ping)
+	}
+
+	all, err := c.ListContainers(ctx, true)
+	if err != nil {
+		t.Fatalf("ListContainers(all): %v", err)
+	}
+	if len(all) != 2 || all[0].ID == "" || all[0].Names[0] != "/web" || all[1].State != "exited" {
+		t.Fatalf("ListContainers(all) = %+v", all)
+	}
+	running, err := c.ListContainers(ctx, false)
+	if err != nil || len(running) != 1 {
+		t.Fatalf("ListContainers(running) = %v, %v", len(running), err)
+	}
+
+	ins, err := c.Inspect(ctx, "c1")
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if ins.ID != "c1" || ins.Name != "/web" {
+		t.Fatalf("Inspect = %+v", ins)
+	}
+
+	if err := c.Start(ctx, "c1"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	timeout := 5
+	if err := c.Stop(ctx, "c1", &timeout); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := c.Restart(ctx, "c1", nil); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if err := c.Remove(ctx, "c1", RemoveOptions{Force: true, RemoveVolumes: true}); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	stream, err := c.Logs(ctx, "c1", LogOptions{})
+	if err != nil {
+		t.Fatalf("Logs: %v", err)
+	}
+	data, err := io.ReadAll(stream)
+	_ = stream.Close()
+	if err != nil || string(data) != "line one\nline two\n" {
+		t.Fatalf("Logs = %q, %v", data, err)
+	}
+	if !d.hasRequest("GET /v1.56/containers/c1/logs", "stdout=1") || !d.hasRequest("GET /v1.56/containers/c1/logs", "stderr=1") {
+		t.Fatalf("Logs query missing stdout/stderr; requests: %v", d.full)
+	}
+
+	imgs, err := c.ListImages(ctx, true)
+	if err != nil || len(imgs) != 1 || imgs[0].ID != "sha256:aaa" {
+		t.Fatalf("ListImages = %+v, %v", imgs, err)
+	}
+	if err := c.RemoveImage(ctx, "sha256:aaa", ImageRemoveOptions{Force: true}); err != nil {
+		t.Fatalf("RemoveImage: %v", err)
+	}
+	if !d.hasRequest("DELETE /v1.56/images/sha256:aaa", "force=1") || !d.hasRequest("DELETE /v1.56/images/sha256:aaa", "noprune=1") {
+		t.Fatalf("RemoveImage query flags missing; requests: %v", d.full)
+	}
+	prune, err := c.PruneImages(ctx)
+	if err != nil || prune.Deleted != 2 || prune.Reclaimed != 2048 {
+		t.Fatalf("PruneImages = %+v, %v", prune, err)
+	}
+	if !d.hasRequest("POST /v1.56/images/prune", "") {
+		t.Fatalf("PruneImages request missing; requests: %v", d.full)
+	}
+	vols, err := c.ListVolumes(ctx)
+	if err != nil || len(vols) != 1 || vols[0].Name != "pgdata" {
+		t.Fatalf("ListVolumes = %+v, %v", vols, err)
+	}
+	if err := c.RemoveVolume(ctx, "pgdata", false); err != nil {
+		t.Fatalf("RemoveVolume: %v", err)
+	}
+	if !d.hasRequest("DELETE /v1.56/volumes/pgdata", "") {
+		t.Fatalf("RemoveVolume request missing; requests: %v", d.full)
+	}
+	nets, err := c.ListNetworks(ctx)
+	if err != nil || len(nets) != 1 || nets[0].Name != "bridge" {
+		t.Fatalf("ListNetworks = %+v, %v", nets, err)
+	}
+	info, err := c.Info(ctx)
+	if err != nil || info.Containers != 5 || info.OperatingSystem != "OrbStack" || info.ServerVersion != "29.8.2" {
+		t.Fatalf("Info = %+v, %v", info, err)
+	}
+
+	// Every versioned request must carry the negotiated API version.
+	for _, req := range d.seen() {
+		if strings.HasPrefix(req, "HEAD /_ping") || strings.HasPrefix(req, "GET /_ping") {
+			continue
+		}
+		if !strings.Contains(req, "/v1.56/") {
+			t.Errorf("request %q was not downgraded to /v1.56", req)
+		}
+	}
+	if !d.hasRequest("GET /v1.56/containers/json", "all=1") {
+		t.Errorf("ListContainers(all) query missing all=1; requests: %v", d.full)
+	}
+	if !d.hasRequest("GET /v1.56/containers/json", "") {
+		t.Errorf("ListContainers(running) request missing")
+	}
+}
+
+func TestTypedErrorsFromDaemon(t *testing.T) {
+	ctx := context.Background()
+	c, _ := newFakeClient(t, "1.56")
+
+	_, err := c.Inspect(ctx, "missing")
+	de, ok := AsError(err)
+	if !ok || de.Kind != KindNotFound || !IsNotFound(err) {
+		t.Fatalf("Inspect(missing) err = %#v", err)
+	}
+	if de.Message == "" || !strings.Contains(de.Message, "No such container: missing") {
+		t.Fatalf("not-found message = %q", de.Message)
+	}
+	if de.Op != "Inspect" || de.Host == "" || de.Err == nil {
+		t.Fatalf("not-found error fields = %+v", de)
+	}
+
+	_, err = c.Inspect(ctx, "boom")
+	if KindOf(err) != KindInternal {
+		t.Fatalf("Inspect(boom) kind = %v, err = %v", KindOf(err), err)
+	}
+	if msg := UserMessage(err); !strings.Contains(msg, "boom") {
+		t.Fatalf("internal message = %q", msg)
+	}
+
+	err = c.Start(ctx, "c2")
+	if KindOf(err) != KindConflict || !strings.Contains(UserMessage(err), "already running") {
+		t.Fatalf("Start(c2) = %v (kind %v)", err, KindOf(err))
+	}
+
+	err = c.Remove(ctx, "c2", RemoveOptions{})
+	if KindOf(err) != KindConflict || !strings.Contains(UserMessage(err), "cannot remove a running container") {
+		t.Fatalf("Remove(c2) = %v (kind %v)", err, KindOf(err))
+	}
+
+	err = c.RemoveImage(ctx, "missing", ImageRemoveOptions{})
+	if KindOf(err) != KindNotFound || !strings.Contains(UserMessage(err), "No such image: missing") {
+		t.Fatalf("RemoveImage(missing) = %v (kind %v)", err, KindOf(err))
+	}
+	err = c.RemoveVolume(ctx, "used", false)
+	if KindOf(err) != KindConflict || !strings.Contains(UserMessage(err), "volume is in use") {
+		t.Fatalf("RemoveVolume(used) = %v (kind %v)", err, KindOf(err))
+	}
+
+	// Empty IDs are rejected before any request is sent.
+	if _, err := c.Inspect(ctx, "  "); KindOf(err) != KindInvalid {
+		t.Fatalf("Inspect(empty) kind = %v", KindOf(err))
+	}
+	if err := c.Remove(ctx, "", RemoveOptions{}); KindOf(err) != KindInvalid {
+		t.Fatalf("Remove(empty) kind = %v", KindOf(err))
+	}
+	if _, err := c.Logs(ctx, "", LogOptions{}); KindOf(err) != KindInvalid {
+		t.Fatalf("Logs(empty) kind = %v", KindOf(err))
+	}
+	if err := c.RemoveImage(ctx, "", ImageRemoveOptions{}); KindOf(err) != KindInvalid {
+		t.Fatalf("RemoveImage(empty) kind = %v", KindOf(err))
+	}
+	if err := c.RemoveVolume(ctx, "", false); KindOf(err) != KindInvalid {
+		t.Fatalf("RemoveVolume(empty) kind = %v", KindOf(err))
+	}
+}
+
+func TestUnreachableDaemonEveryMethodReturnsTypedError(t *testing.T) {
+	// A unix socket that does not exist: connection fails immediately. The
+	// path stays short because unix socket paths are capped at ~104 bytes.
+	host := "unix:///tmp/dockhand-missing-" + strconv.Itoa(os.Getpid()) + ".sock"
+	c := New(Options{Host: host, Timeout: 2 * time.Second})
+	defer func() { _ = c.Close() }()
+	ctx := context.Background()
+
+	calls := map[string]func() error{
+		"Ping":           func() error { _, err := c.Ping(ctx); return err },
+		"ListContainers": func() error { _, err := c.ListContainers(ctx, true); return err },
+		"Inspect":        func() error { _, err := c.Inspect(ctx, "c1"); return err },
+		"Start":          func() error { return c.Start(ctx, "c1") },
+		"Stop":           func() error { return c.Stop(ctx, "c1", nil) },
+		"Restart":        func() error { return c.Restart(ctx, "c1", nil) },
+		"Remove":         func() error { return c.Remove(ctx, "c1", RemoveOptions{}) },
+		"Logs":           func() error { _, err := c.Logs(ctx, "c1", LogOptions{}); return err },
+		"ListImages":     func() error { _, err := c.ListImages(ctx, true); return err },
+		"ListVolumes":    func() error { _, err := c.ListVolumes(ctx); return err },
+		"ListNetworks":   func() error { _, err := c.ListNetworks(ctx); return err },
+		"Info":           func() error { _, err := c.Info(ctx); return err },
+		"RemoveImage":    func() error { return c.RemoveImage(ctx, "sha256:aaa", ImageRemoveOptions{}) },
+		"PruneImages":    func() error { _, err := c.PruneImages(ctx); return err },
+		"RemoveVolume":   func() error { return c.RemoveVolume(ctx, "pgdata", false) },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			err := call()
+			if err == nil {
+				t.Fatalf("%s succeeded against a missing socket", name)
+			}
+			de, ok := AsError(err)
+			if !ok {
+				t.Fatalf("%s returned %T, want *Error", name, err)
+			}
+			if de.Kind != KindUnavailable {
+				t.Fatalf("%s kind = %v, want %v (err: %v)", name, de.Kind, KindUnavailable, err)
+			}
+			if de.Op != name {
+				t.Errorf("%s Op = %q", name, de.Op)
+			}
+			if !strings.Contains(de.Message, "Cannot reach the Docker daemon") || !strings.Contains(de.Message, host) {
+				t.Errorf("%s message = %q", name, de.Message)
+			}
+			if got := UserMessage(err); got != de.Message {
+				t.Errorf("%s UserMessage = %q, want %q", name, got, de.Message)
+			}
+		})
+	}
+}
+
+func TestRawReceiveDoesNotPanic(t *testing.T) {
+	ctx := context.Background()
+	var nilClient *Client
+	if _, err := nilClient.Ping(ctx); KindOf(err) != KindUnavailable {
+		t.Fatalf("nil client Ping kind = %v", KindOf(err))
+	}
+	if err := nilClient.Close(); err != nil {
+		t.Fatalf("nil client Close = %v", err)
+	}
+	if nilClient.Host() != "" {
+		t.Fatalf("nil client Host = %q", nilClient.Host())
+	}
+
+	zero := &Client{}
+	if _, err := zero.ListContainers(ctx, true); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client ListContainers kind = %v", KindOf(err))
+	}
+	if err := zero.Start(ctx, "c1"); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client Start kind = %v", KindOf(err))
+	}
+	if _, err := zero.Logs(ctx, "c1", LogOptions{}); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client Logs kind = %v", KindOf(err))
+	}
+
+	// A malformed endpoint fails at construction time but still yields typed
+	// errors from every method.
+	bad := New(Options{Host: "://bad"})
+	if bad.Host() != "://bad" {
+		t.Fatalf("bad Host = %q", bad.Host())
+	}
+	_, err := bad.Ping(ctx)
+	de, ok := AsError(err)
+	if !ok || de.Kind != KindInvalid {
+		t.Fatalf("bad client Ping = %#v", err)
+	}
+	if de.Message == "" {
+		t.Fatal("bad client Ping has empty message")
+	}
+	if err := bad.Close(); err != nil {
+		t.Fatalf("bad client Close = %v", err)
+	}
+}
+
+func TestTimeout(t *testing.T) {
+	d := &fakeDaemon{apiVersion: "1.56", slow: make(chan struct{})}
+	srv := httptest.NewServer(d)
+	defer srv.Close()
+	defer close(d.slow)
+
+	c := New(Options{Host: "tcp://" + srv.Listener.Addr().String(), Timeout: 100 * time.Millisecond})
+	defer func() { _ = c.Close() }()
+
+	start := time.Now()
+	_, err := c.ListContainers(context.Background(), true)
+	if KindOf(err) != KindTimeout {
+		t.Fatalf("ListContainers on slow daemon = %v (kind %v)", err, KindOf(err))
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("timeout took %v", elapsed)
+	}
+}
+
+func TestCanceledContext(t *testing.T) {
+	c, _ := newFakeClient(t, "1.56")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := c.ListContainers(ctx, true)
+	if KindOf(err) != KindCanceled && KindOf(err) != KindTimeout {
+		t.Fatalf("canceled ListContainers kind = %v, err = %v", KindOf(err), err)
+	}
+}
+
+func TestErrorHelpers(t *testing.T) {
+	if KindOf(nil) != "" || UserMessage(nil) != "" || IsNotFound(nil) {
+		t.Fatal("nil error helpers returned non-zero values")
+	}
+	if _, ok := AsError(errors.New("plain")); ok {
+		t.Fatal("plain error should not be a *Error")
+	}
+	if got := UserMessage(errors.New("plain")); got != "plain" {
+		t.Fatalf("UserMessage(plain) = %q", got)
+	}
+	custom := &Error{Op: "Inspect", Kind: KindNotFound, Message: "gone", Err: errors.New("cause")}
+	if !IsNotFound(custom) || UserMessage(custom) != "gone" {
+		t.Fatalf("custom error helpers failed")
+	}
+	if !strings.Contains(custom.Error(), "Inspect") || !strings.Contains(custom.Error(), "cause") {
+		t.Fatalf("custom Error() = %q", custom.Error())
+	}
+	if !errors.Is(custom, errors.Unwrap(custom)) && custom.Unwrap() == nil {
+		t.Fatal("Unwrap lost the cause")
+	}
+}

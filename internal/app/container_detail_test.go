@@ -1,0 +1,393 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+
+	"dockhand/internal/docker"
+)
+
+func sampleInspect(running bool) container.InspectResponse {
+	state := container.StateExited
+	if running {
+		state = container.StateRunning
+	}
+	return container.InspectResponse{
+		ID:      "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Name:    "/web",
+		Image:   "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		Created: "2026-01-02T03:04:05Z",
+		State:   &container.State{Status: state, Running: running},
+		Config: &container.Config{
+			Image: "nginx:latest",
+			Tty:   true,
+			Env:   []string{"A=1", "B=2", "C=3"},
+		},
+		Mounts: []container.MountPoint{
+			{Type: "volume", Name: "webdata", Source: "/var/lib/docker/volumes/webdata/_data", Destination: "/data"},
+		},
+		NetworkSettings: &container.NetworkSettings{
+			Ports: network.PortMap{
+				network.MustParsePort("80/tcp"): {{HostPort: "8080"}},
+			},
+		},
+	}
+}
+
+func detailEngine(logs func(ctx context.Context, id string, opts docker.LogOptions) (io.ReadCloser, error)) *fakeEngine {
+	return &fakeEngine{
+		host: "unix:///var/run/docker.sock",
+		list: func(context.Context, bool) ([]container.Summary, error) {
+			return []container.Summary{{ID: "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Names: []string{"/web"}, Image: "nginx:latest", State: container.StateRunning, Status: "Up 2 hours"}}, nil
+		},
+		inspect: func(context.Context, string) (container.InspectResponse, error) { return sampleInspect(true), nil },
+		logs:    logs,
+	}
+}
+
+func openDetail(t *testing.T, a *App, tt *ui.Tester) {
+	t.Helper()
+	a.RefreshContainers()
+	tt.Frame()
+	click(t, tt, "web")
+	tt.Frame()
+	if a.Page() != pageDetail {
+		t.Fatalf("page = %q, want detail; texts: %v", a.Page(), tt.Texts())
+	}
+}
+
+func TestDetailShowsInspectSummaryAndLogs(t *testing.T) {
+	var gotOpts docker.LogOptions
+	var gotID string
+	engine := detailEngine(func(_ context.Context, id string, opts docker.LogOptions) (io.ReadCloser, error) {
+		gotID, gotOpts = id, opts
+		return io.NopCloser(strings.NewReader("line one\nline two\n")), nil
+	})
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+
+	if gotID != "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("Logs id = %q", gotID)
+	}
+	if !gotOpts.Follow || gotOpts.Stdout || gotOpts.Stderr || gotOpts.Tail != defaultLogTail {
+		t.Fatalf("Logs opts = %+v", gotOpts)
+	}
+	for _, want := range []string{
+		"Back", "web", "Inspect", "ID",
+		"c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"Image", "nginx:latest", "Created", "2026-01-02 03:04:05 UTC",
+		"State", "running (running)", "Uptime", "Ports", "8080->80/tcp",
+		"Environment", "3 variables", "Mounts", "volume webdata → /data",
+		"Logs", "line one", "line two", "Stop following", "Reload logs",
+	} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q; texts: %v", want, tt.Texts())
+		}
+	}
+
+	// Back returns to the list and reloads it.
+	click(t, tt, "Back")
+	if a.Page() != pageContainers || !tt.HasText("2 containers") && !tt.HasText("1 container") {
+		t.Fatalf("after Back: page=%q texts=%v", a.Page(), tt.Texts())
+	}
+	if !tt.HasText("nginx:latest") {
+		t.Fatalf("container list not restored: %v", tt.Texts())
+	}
+}
+
+func TestDetailLogsEmpty(t *testing.T) {
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("")), nil
+	})
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	if !tt.HasText("No logs to show.") {
+		t.Fatalf("empty logs state: %v", tt.Texts())
+	}
+	if a.detail.LogsState != LoadLoaded {
+		t.Fatalf("logs state = %v", a.detail.LogsState)
+	}
+}
+
+// TestDetailLogsNilStreamDoesNotPanic is the regression test for the
+// contract-violating (nil, nil) from Engine.Logs: it must be treated as an
+// empty stream rather than panicking bufio.NewScanner.
+func TestDetailLogsNilStreamDoesNotPanic(t *testing.T) {
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		return nil, nil
+	})
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	if a.detail.LogsState != LoadLoaded {
+		t.Fatalf("logs state = %v, want LoadLoaded", a.detail.LogsState)
+	}
+	if !tt.HasText("No logs to show.") {
+		t.Fatalf("empty logs state not shown: %v", tt.Texts())
+	}
+}
+
+func TestDetailLogsErrorAndRetry(t *testing.T) {
+	fail := true
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		if fail {
+			return nil, &docker.Error{Op: "Logs", Kind: docker.KindConflict, Host: "unix:///var/run/docker.sock", Message: "Docker refused the request: container is not running"}
+		}
+		return io.NopCloser(strings.NewReader("recovered line\n")), nil
+	})
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	if !tt.HasText("Docker refused the request: container is not running") || !tt.HasText("Retry logs") {
+		t.Fatalf("logs error not shown: %v", tt.Texts())
+	}
+	if !tt.HasText("nginx:latest") {
+		t.Fatalf("inspect summary should still show: %v", tt.Texts())
+	}
+	fail = false
+	click(t, tt, "Retry logs")
+	if !tt.HasText("recovered line") || tt.HasText("Retry logs") {
+		t.Fatalf("after Retry logs: %v", tt.Texts())
+	}
+}
+
+func TestDetailInspectUnreachableAndRetry(t *testing.T) {
+	const host = "unix:///tmp/dockhand-detail.sock"
+	fail := true
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("log line\n")), nil
+	})
+	engine.host = host
+	engine.inspect = func(context.Context, string) (container.InspectResponse, error) {
+		if fail {
+			return container.InspectResponse{}, &docker.Error{Op: "Inspect", Kind: docker.KindUnavailable, Host: host, Message: "Cannot reach the Docker daemon at " + host + ".", Err: errors.New("no such file")}
+		}
+		return sampleInspect(true), nil
+	}
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	for _, want := range []string{"Docker daemon unreachable", "Daemon endpoint: " + host, "Socket: /tmp/dockhand-detail.sock", "Retry"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q; texts: %v", want, tt.Texts())
+		}
+	}
+	fail = false
+	click(t, tt, "Retry")
+	for _, want := range []string{"nginx:latest", "3 variables", "log line", "Connected"} {
+		if !tt.HasText(want) {
+			t.Errorf("after retry missing %q; texts: %v", want, tt.Texts())
+		}
+	}
+}
+
+func TestDetailActionStopRefreshesInspect(t *testing.T) {
+	var mu sync.Mutex
+	running := true
+	var stopped string
+	inspectCalls := 0
+	logCalls := 0
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		logCalls++
+		return io.NopCloser(strings.NewReader("log line\n")), nil
+	})
+	engine.inspect = func(context.Context, string) (container.InspectResponse, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		inspectCalls++
+		return sampleInspect(running), nil
+	}
+	engine.stop = func(_ context.Context, id string, _ *int) error {
+		stopped = id
+		mu.Lock()
+		running = false
+		mu.Unlock()
+		return nil
+	}
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	beforeLogs := logCalls
+	click(t, tt, "Stop")
+	if stopped != "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("Stop id = %q", stopped)
+	}
+	if a.notice.text != "Stopped web." || !tt.HasText("Stopped web.") {
+		t.Fatalf("notice = %q texts=%v", a.notice.text, tt.Texts())
+	}
+	if inspectCalls < 2 || logCalls <= beforeLogs {
+		t.Fatalf("detail not refreshed: inspectCalls=%d logCalls=%d->%d", inspectCalls, beforeLogs, logCalls)
+	}
+	if !tt.HasText("Start") || tt.HasText("Restart") {
+		t.Fatalf("stopped detail should offer Start only: %v", tt.Texts())
+	}
+	if a.page != pageDetail {
+		t.Fatalf("page = %q after detail action", a.page)
+	}
+}
+
+// TestDetailLogsStreamAndStopFollowing streams lines through a pipe with
+// background jobs running on their own goroutines.
+func TestDetailLogsStreamAndStopFollowing(t *testing.T) {
+	pr, pw := io.Pipe()
+	var mu sync.Mutex
+	logCalls := 0
+	var followOpts []docker.LogOptions
+	engine := detailEngine(func(_ context.Context, _ string, opts docker.LogOptions) (io.ReadCloser, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		logCalls++
+		followOpts = append(followOpts, opts)
+		if logCalls == 1 {
+			return pr, nil
+		}
+		return io.NopCloser(strings.NewReader("fresh line\n")), nil
+	})
+	sched := &threadedScheduler{}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	tt := ui.NewTester(a.view, 1040, 720)
+	tt.Frame()
+
+	a.RefreshContainers()
+	if sched.jobCount() != 1 {
+		t.Fatalf("jobs after refresh = %d", sched.jobCount())
+	}
+	sched.runJob(0)
+	sched.waitFor(t, "containers loaded", func() bool { return a.ContainersState() == LoadLoaded })
+	tt.Frame()
+
+	if err := tt.Click("web"); err != nil {
+		t.Fatalf("click web: %v", err)
+	}
+	tt.Frame()
+	// Job 1 inspects, then publishes; its post starts the log stream as job 2.
+	sched.runJob(1)
+	sched.waitFor(t, "inspect loaded", func() bool { return a.detail.InspectState == LoadLoaded })
+	if sched.jobCount() != 3 {
+		t.Fatalf("jobs after inspect = %d, want 3 (list, inspect, logs)", sched.jobCount())
+	}
+	sched.runJob(2)
+	tt.Frame()
+	if !tt.HasText("Loading logs…") {
+		t.Fatalf("expected loading logs text, got %v", tt.Texts())
+	}
+
+	if _, err := pw.Write([]byte("first line\n")); err != nil {
+		t.Fatalf("write first line: %v", err)
+	}
+	sched.waitFor(t, "first line", func() bool { return len(a.detail.Logs) == 1 && a.detail.LogsState == LoadLoaded })
+	tt.Frame()
+	if !tt.HasText("first line") || tt.HasText("Loading logs…") {
+		t.Fatalf("first line not rendered: %v", tt.Texts())
+	}
+
+	if _, err := pw.Write([]byte("second line\n")); err != nil {
+		t.Fatalf("write second line: %v", err)
+	}
+	sched.waitFor(t, "second line", func() bool { return len(a.detail.Logs) == 2 })
+	tt.Frame()
+	if !tt.HasText("second line") || !tt.HasText("first line") {
+		t.Fatalf("streamed lines not rendered: %v", tt.Texts())
+	}
+
+	// Stop following keeps the lines and switches the control to Follow.
+	click(t, tt, "Stop following")
+	if a.detail.LogsFollow || !tt.HasText("Follow") || tt.HasText("Stop following") {
+		t.Fatalf("stop following: follow=%v texts=%v", a.detail.LogsFollow, tt.Texts())
+	}
+	if !tt.HasText("first line") || !tt.HasText("second line") {
+		t.Fatalf("lines lost after stop following: %v", tt.Texts())
+	}
+	if a.detail.LogsStreaming {
+		t.Fatal("still streaming after Stop following")
+	}
+
+	// Follow re-opens the stream with the current tail.
+	click(t, tt, "Follow")
+	if !a.detail.LogsFollow || !tt.HasText("Stop following") {
+		t.Fatalf("follow did not restart: follow=%v texts=%v", a.detail.LogsFollow, tt.Texts())
+	}
+	sched.runJob(3)
+	sched.waitFor(t, "fresh line", func() bool { return len(a.detail.Logs) == 1 && a.detail.Logs[0] == "fresh line" })
+	tt.Frame()
+	if !tt.HasText("fresh line") || tt.HasText("first line") {
+		t.Fatalf("reloaded logs not rendered: %v", tt.Texts())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(followOpts) != 2 || !followOpts[0].Follow || !followOpts[1].Follow || followOpts[0].Tail != "200" {
+		t.Fatalf("log options = %+v", followOpts)
+	}
+	_ = pw.Close()
+}
+
+func TestDetailLogsTailOption(t *testing.T) {
+	var tailSeen string
+	engine := detailEngine(func(_ context.Context, _ string, opts docker.LogOptions) (io.ReadCloser, error) {
+		tailSeen = opts.Tail
+		return io.NopCloser(strings.NewReader("x\n")), nil
+	})
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+	if tailSeen != "200" {
+		t.Fatalf("default tail = %q", tailSeen)
+	}
+	click(t, tt, "200")
+	if !tt.HasText("500") {
+		t.Fatalf("tail select popup did not open; texts: %v", tt.Texts())
+	}
+	click(t, tt, "500")
+	if a.detail.LogsTail != "500" || tailSeen != "500" {
+		t.Fatalf("tail = %q, seen = %q; texts: %v", a.detail.LogsTail, tailSeen, tt.Texts())
+	}
+}
+
+// TestDetailRemoveReturnsToList is the regression test for removing the
+// container that is open in the detail view: it must return to the list
+// instead of re-inspecting a deleted container and stranding the user on a
+// not-found error.
+func TestDetailRemoveReturnsToList(t *testing.T) {
+	removed := false
+	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("log line\n")), nil
+	})
+	engine.remove = func(_ context.Context, id string, _ docker.RemoveOptions) error {
+		removed = true
+		return nil
+	}
+	engine.inspect = func(context.Context, string) (container.InspectResponse, error) {
+		if removed {
+			return container.InspectResponse{}, &docker.Error{Op: "Inspect", Kind: docker.KindNotFound, Host: "unix:///var/run/docker.sock", Message: "No such container: web"}
+		}
+		return sampleInspect(true), nil
+	}
+	engine.list = func(context.Context, bool) ([]container.Summary, error) {
+		if removed {
+			return nil, nil
+		}
+		return []container.Summary{{ID: "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Names: []string{"/web"}, Image: "nginx:latest", State: container.StateRunning, Status: "Up 2 hours"}}, nil
+	}
+
+	a, tt := newContainersApp(t, engine)
+	openDetail(t, a, tt)
+
+	click(t, tt, "Remove")
+	if a.confirm == nil {
+		t.Fatal("Remove did not open a confirmation")
+	}
+	click(t, tt, "Remove") // confirm the removal
+
+	if !removed {
+		t.Fatal("Remove was not called")
+	}
+	if a.page != pageContainers {
+		t.Fatalf("page = %q after removing the open container, want containers; texts: %v", a.page, tt.Texts())
+	}
+	if tt.HasText("Could not inspect container") {
+		t.Fatalf("stranded on a broken detail page after removal: %v", tt.Texts())
+	}
+}
