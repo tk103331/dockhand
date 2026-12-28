@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/api/pkg/stdcopy"
 )
 
 // fakeDaemon is a minimal Docker Engine API over httptest. apiVersion is what
@@ -22,6 +24,82 @@ type fakeDaemon struct {
 	requests   []string      // "METHOD /path" for API version checks
 	full       []string      // "METHOD /path?query" for query checks
 	slow       chan struct{} // when non-nil, /containers/json blocks until closed or the request is canceled
+	lastBody   []byte        // last body captured by a handler that called saveBody
+
+	execSlowStarted chan struct{}
+	execSlowClosed  chan struct{}
+	eventsClosed    chan struct{}
+}
+
+func (d *fakeDaemon) saveBody(r *http.Request) {
+	var b []byte
+	if r.Body != nil {
+		b, _ = io.ReadAll(r.Body)
+	}
+	d.mu.Lock()
+	d.lastBody = b
+	d.mu.Unlock()
+}
+
+func (d *fakeDaemon) body() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]byte(nil), d.lastBody...)
+}
+
+// hijackExec answers an exec attach with a 101 upgrade and the canned stream:
+// multiplexed stdout/stderr frames for a non-TTY exec, raw text for a TTY exec.
+func (d *fakeDaemon) hijackExec(w http.ResponseWriter, tty bool) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "hijacking not supported")
+		return
+	}
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	contentType := "application/vnd.docker.multiplexed-stream"
+	if tty {
+		contentType = "application/vnd.docker.raw-stream"
+	}
+	_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: " + contentType + "\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	if tty {
+		_, _ = rw.WriteString("tty output\n")
+	} else {
+		_, _ = rw.Write(multiplexFrame(stdcopy.Stdout, "hi\n"))
+		_, _ = rw.Write(multiplexFrame(stdcopy.Stderr, "oops\n"))
+	}
+	_ = rw.Flush()
+}
+
+// hijackExecSlow upgrades, sends one frame, then holds the connection open
+// until the client closes it (or a test-safety deadline expires).
+func (d *fakeDaemon) hijackExecSlow(w http.ResponseWriter) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "hijacking not supported")
+		return
+	}
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	defer func() {
+		if d.execSlowClosed != nil {
+			close(d.execSlowClosed)
+		}
+	}()
+	_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	_, _ = rw.Write(multiplexFrame(stdcopy.Stdout, "partial\n"))
+	_ = rw.Flush()
+	if d.execSlowStarted != nil {
+		close(d.execSlowStarted)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.Copy(io.Discard, conn)
 }
 
 func (d *fakeDaemon) record(r *http.Request) {
@@ -143,6 +221,107 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case route == "/volumes/used" && r.Method == http.MethodDelete:
 		writeErr(w, http.StatusConflict, "volume is in use - [c1]")
+	case strings.HasPrefix(route, "/containers/") && strings.HasSuffix(route, "/exec") && r.Method == http.MethodPost:
+		id := strings.TrimSuffix(strings.TrimPrefix(route, "/containers/"), "/exec")
+		d.saveBody(r)
+		switch id {
+		case "c1":
+			writeJSON(w, http.StatusCreated, `{"Id":"exec1"}`)
+		case "ctty":
+			writeJSON(w, http.StatusCreated, `{"Id":"exectty"}`)
+		case "cslow":
+			writeJSON(w, http.StatusCreated, `{"Id":"execslow"}`)
+		case "missing":
+			writeErr(w, http.StatusNotFound, "No such container: missing")
+		default:
+			writeErr(w, http.StatusNotFound, "No such container: "+id)
+		}
+	case route == "/exec/exec1/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExec(w, false)
+	case route == "/exec/exectty/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExec(w, true)
+	case route == "/exec/execslow/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExecSlow(w)
+	case route == "/exec/exec1/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"ID":"exec1","Running":false,"ExitCode":7,"Pid":42}`)
+	case route == "/exec/exectty/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"ID":"exectty","Running":false,"ExitCode":0,"Pid":43}`)
+	case route == "/containers/c1/stats" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{
+			"id":"c1",
+			"cpu_stats":{"cpu_usage":{"total_usage":300,"percpu_usage":[100,100,100,100]},"system_cpu_usage":3000,"online_cpus":2},
+			"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":2000},
+			"memory_stats":{"usage":1024,"limit":4096},
+			"networks":{"eth0":{"rx_bytes":100,"tx_bytes":200},"eth1":{"rx_bytes":50,"tx_bytes":25}},
+			"pids_stats":{"current":5},
+			"blkio_stats":{"io_service_bytes_recursive":[
+				{"major":8,"minor":0,"op":"read","value":1000},
+				{"major":8,"minor":0,"op":"write","value":2000},
+				{"major":8,"minor":0,"op":"Read","value":500}
+			]}
+		}`)
+	case route == "/containers/c2/stats" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{
+			"id":"c2",
+			"cpu_stats":{"cpu_usage":{"total_usage":300,"percpu_usage":[1,2,3,4]},"system_cpu_usage":1100},
+			"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":100},
+			"memory_stats":{"usage":2048,"limit":8192}
+		}`)
+	case route == "/containers/c3/stats" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"id":"c3"}`)
+	case route == "/containers/missing/stats" && r.Method == http.MethodGet:
+		writeErr(w, http.StatusNotFound, "No such container: missing")
+	case route == "/containers/boom/stats" && r.Method == http.MethodGet:
+		writeErr(w, http.StatusInternalServerError, "stats exploded")
+	case route == "/events" && r.Method == http.MethodGet:
+		if r.URL.Query().Get("since") == "500" {
+			writeErr(w, http.StatusInternalServerError, "events exploded")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"Type":"container","Action":"start","Actor":{"ID":"cid1","Attributes":{"name":"web","image":"nginx:latest"}},"time":1700000000}`+"\n")
+		_, _ = io.WriteString(w, `{"Type":"image","Action":"pull","Actor":{"ID":"sha256:abc","Attributes":{}},"time":1700000001}`+"\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+		if d.eventsClosed != nil {
+			close(d.eventsClosed)
+		}
+		return
+	case route == "/images/create" && r.Method == http.MethodPost:
+		switch r.URL.Query().Get("fromImage") {
+		case "docker.io/library/badimg":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"status":"Pulling from library/badimg","id":"latest"}`+"\n")
+			_, _ = io.WriteString(w, `{"errorDetail":{"code":1,"message":"pull access denied for badimg"},"error":"pull access denied for badimg"}`+"\n")
+		case "docker.io/library/missingimg":
+			writeErr(w, http.StatusNotFound, "pull access denied for missingimg")
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"status":"Pulling from library/nginx","id":"latest"}`+"\n")
+			_, _ = io.WriteString(w, `{"status":"Downloading","id":"abc","progressDetail":{"current":50,"total":100}}`+"\n")
+			_, _ = io.WriteString(w, `{"status":"Digest: sha256:deadbeef"}`+"\n")
+			_, _ = io.WriteString(w, `{"status":"Status: Downloaded newer image for nginx:latest"}`+"\n")
+		}
+	case route == "/containers/create" && r.Method == http.MethodPost:
+		d.saveBody(r)
+		switch r.URL.Query().Get("name") {
+		case "taken":
+			writeErr(w, http.StatusConflict, "Conflict. The container name \"/taken\" is already in use")
+		case "startfail":
+			writeJSON(w, http.StatusCreated, `{"Id":"c2","Warnings":[]}`)
+		default:
+			writeJSON(w, http.StatusCreated, `{"Id":"newcontainerid","Warnings":[]}`)
+		}
+	case route == "/containers/newcontainerid/start" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeErr(w, http.StatusNotFound, "unhandled route: "+r.Method+" "+route)
 	}
@@ -150,7 +329,12 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newFakeClient(t *testing.T, apiVersion string) (*Client, *fakeDaemon) {
 	t.Helper()
-	d := &fakeDaemon{apiVersion: apiVersion}
+	d := &fakeDaemon{
+		apiVersion:      apiVersion,
+		execSlowStarted: make(chan struct{}),
+		execSlowClosed:  make(chan struct{}),
+		eventsClosed:    make(chan struct{}),
+	}
 	srv := httptest.NewServer(d)
 	t.Cleanup(srv.Close)
 	c := New(Options{Host: "tcp://" + srv.Listener.Addr().String(), Timeout: 5 * time.Second})
@@ -358,6 +542,20 @@ func TestUnreachableDaemonEveryMethodReturnsTypedError(t *testing.T) {
 		"RemoveImage":    func() error { return c.RemoveImage(ctx, "sha256:aaa", ImageRemoveOptions{}) },
 		"PruneImages":    func() error { _, err := c.PruneImages(ctx); return err },
 		"RemoveVolume":   func() error { return c.RemoveVolume(ctx, "pgdata", false) },
+		"Exec": func() error {
+			_, err := c.Exec(ctx, "c1", []string{"echo", "hi"}, false)
+			return err
+		},
+		"Stats":  func() error { _, err := c.Stats(ctx, "c1"); return err },
+		"Events": func() error { _, err := c.Events(ctx, ""); return err },
+		"ImagePull": func() error {
+			_, err := c.ImagePull(ctx, "nginx:latest", nil)
+			return err
+		},
+		"ContainerCreate": func() error {
+			_, err := c.ContainerCreate(ctx, ContainerSpec{Image: "nginx:latest"})
+			return err
+		},
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
@@ -407,6 +605,38 @@ func TestRawReceiveDoesNotPanic(t *testing.T) {
 	}
 	if _, err := zero.Logs(ctx, "c1", LogOptions{}); KindOf(err) != KindUnavailable {
 		t.Fatalf("zero client Logs kind = %v", KindOf(err))
+	}
+
+	// The Phase 2 methods honor the same nil/zero-client contract.
+	if _, err := nilClient.Exec(ctx, "c1", []string{"echo"}, false); KindOf(err) != KindUnavailable {
+		t.Fatalf("nil client Exec kind = %v", KindOf(err))
+	}
+	if _, err := zero.Exec(ctx, "c1", []string{"echo"}, false); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client Exec kind = %v", KindOf(err))
+	}
+	if _, err := nilClient.Stats(ctx, "c1"); KindOf(err) != KindUnavailable {
+		t.Fatalf("nil client Stats kind = %v", KindOf(err))
+	}
+	if _, err := zero.Stats(ctx, "c1"); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client Stats kind = %v", KindOf(err))
+	}
+	if _, err := nilClient.Events(ctx, ""); KindOf(err) != KindUnavailable {
+		t.Fatalf("nil client Events kind = %v", KindOf(err))
+	}
+	if _, err := zero.Events(ctx, ""); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client Events kind = %v", KindOf(err))
+	}
+	if _, err := nilClient.ImagePull(ctx, "nginx:latest", nil); KindOf(err) != KindUnavailable {
+		t.Fatalf("nil client ImagePull kind = %v", KindOf(err))
+	}
+	if _, err := zero.ImagePull(ctx, "nginx:latest", nil); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client ImagePull kind = %v", KindOf(err))
+	}
+	if _, err := nilClient.ContainerCreate(ctx, ContainerSpec{Image: "nginx:latest"}); KindOf(err) != KindUnavailable {
+		t.Fatalf("nil client ContainerCreate kind = %v", KindOf(err))
+	}
+	if _, err := zero.ContainerCreate(ctx, ContainerSpec{Image: "nginx:latest"}); KindOf(err) != KindUnavailable {
+		t.Fatalf("zero client ContainerCreate kind = %v", KindOf(err))
 	}
 
 	// A malformed endpoint fails at construction time but still yields typed

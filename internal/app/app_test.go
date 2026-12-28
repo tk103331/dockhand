@@ -130,6 +130,23 @@ func (f *fakeEngine) RemoveVolume(ctx context.Context, name string, force bool) 
 	}
 	return nil
 }
+func (f *fakeEngine) Exec(ctx context.Context, containerID string, cmd []string, tty bool) (docker.ExecResult, error) {
+	return docker.ExecResult{}, nil
+}
+func (f *fakeEngine) Stats(ctx context.Context, containerID string) (docker.StatsSample, error) {
+	return docker.StatsSample{}, nil
+}
+func (f *fakeEngine) Events(ctx context.Context, since string) (<-chan docker.Event, error) {
+	ch := make(chan docker.Event)
+	close(ch)
+	return ch, nil
+}
+func (f *fakeEngine) ImagePull(ctx context.Context, ref string, progress func(docker.PullProgress)) (docker.PullResult, error) {
+	return docker.PullResult{Ref: ref}, nil
+}
+func (f *fakeEngine) ContainerCreate(ctx context.Context, spec docker.ContainerSpec) (string, error) {
+	return "", nil
+}
 
 var sampleContainers = []container.Summary{
 	{ID: "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Names: []string{"/web"}, Image: "nginx:latest", State: "running", Status: "Up 2 hours"},

@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	mobyclient "github.com/moby/moby/client"
 )
@@ -52,6 +53,62 @@ func TestLiveDaemon(t *testing.T) {
 		}
 		t.Logf("container[%d] id=%s name=%s image=%s state=%s status=%q", i, id, name, ct.Image, ct.State, ct.Status)
 	}
+
+	// Read-only checks against one of the running mydb-local-* containers:
+	// one stats sample and an `echo hi` exec. Nothing is created or removed.
+	target := ""
+	for _, ct := range cs {
+		if ct.State != "running" || len(ct.Names) == 0 {
+			continue
+		}
+		name := strings.TrimPrefix(ct.Names[0], "/")
+		if !strings.HasPrefix(name, "mydb-local-") {
+			continue
+		}
+		if target == "" || name == "mydb-local-redis" {
+			target = name
+		}
+		if name == "mydb-local-redis" {
+			break
+		}
+	}
+	if target == "" {
+		t.Log("no running mydb-local-* container; skipping read-only Stats/Exec live checks")
+	} else {
+		sample, err := c.Stats(ctx, target)
+		if err != nil {
+			t.Fatalf("Stats(%s): %v", target, err)
+		}
+		t.Logf("stats %s cpu=%.2f%% mem=%d/%d rx=%d tx=%d pids=%d blkio=%d/%d",
+			target, sample.CPUPercent, sample.MemoryUsage, sample.MemoryLimit,
+			sample.NetworkRx, sample.NetworkTx, sample.PIDs, sample.BlockRead, sample.BlockWrite)
+
+		execRes, err := c.Exec(ctx, target, []string{"sh", "-c", "echo hi"}, false)
+		if err != nil {
+			t.Fatalf("Exec(%s): %v", target, err)
+		}
+		if execRes.ExitCode != 0 || strings.TrimSpace(execRes.Output) != "hi" {
+			t.Fatalf("Exec(%s) = %+v, want exit 0 and output %q", target, execRes, "hi")
+		}
+		t.Logf("exec %s sh -c 'echo hi' -> exit=%d output=%q", target, execRes.ExitCode, execRes.Output)
+	}
+
+	evCtx, evCancel := context.WithCancel(ctx)
+	events, err := c.Events(evCtx, "")
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	evCancel()
+	select {
+	case _, ok := <-events:
+		for ok {
+			_, ok = <-events
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Events channel did not close after cancel")
+	}
+	t.Log("events stream opened and canceled cleanly")
+
 	imgs, err := c.ListImages(ctx, false)
 	if err != nil {
 		t.Fatalf("ListImages: %v", err)
