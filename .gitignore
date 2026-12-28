@@ -1,0 +1,11 @@
+/build/
+/dist/
+/.mygo/
+/dockhand
+mygo_windows_*.syso
+.DS_Store
+*.swp
+*.swo
+.alma-snapshots/
+secrets.json
+*.key
