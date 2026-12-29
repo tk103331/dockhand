@@ -36,6 +36,12 @@ type fakeEngine struct {
 	removeImage  func(ctx context.Context, id string, opts docker.ImageRemoveOptions) error
 	pruneImages  func(ctx context.Context) (docker.PruneResult, error)
 	removeVolume func(ctx context.Context, name string, force bool) error
+
+	exec   func(ctx context.Context, containerID string, cmd []string, tty bool) (docker.ExecResult, error)
+	stats  func(ctx context.Context, containerID string) (docker.StatsSample, error)
+	events func(ctx context.Context, since string) (docker.EventStream, error)
+	pull   func(ctx context.Context, ref string, progress func(docker.PullProgress)) (docker.PullResult, error)
+	create func(ctx context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error)
 }
 
 func (f *fakeEngine) Host() string { return f.host }
@@ -129,6 +135,40 @@ func (f *fakeEngine) RemoveVolume(ctx context.Context, name string, force bool) 
 		return f.removeVolume(ctx, name, force)
 	}
 	return nil
+}
+func (f *fakeEngine) Exec(ctx context.Context, containerID string, cmd []string, tty bool) (docker.ExecResult, error) {
+	if f.exec != nil {
+		return f.exec(ctx, containerID, cmd, tty)
+	}
+	return docker.ExecResult{}, nil
+}
+func (f *fakeEngine) Stats(ctx context.Context, containerID string) (docker.StatsSample, error) {
+	if f.stats != nil {
+		return f.stats(ctx, containerID)
+	}
+	return docker.StatsSample{}, nil
+}
+func (f *fakeEngine) Events(ctx context.Context, since string) (docker.EventStream, error) {
+	if f.events != nil {
+		return f.events(ctx, since)
+	}
+	ch := make(chan docker.Event)
+	close(ch)
+	errs := make(chan error)
+	close(errs)
+	return docker.EventStream{Events: ch, Err: errs}, nil
+}
+func (f *fakeEngine) ImagePull(ctx context.Context, ref string, progress func(docker.PullProgress)) (docker.PullResult, error) {
+	if f.pull != nil {
+		return f.pull(ctx, ref, progress)
+	}
+	return docker.PullResult{Ref: ref}, nil
+}
+func (f *fakeEngine) ContainerCreate(ctx context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error) {
+	if f.create != nil {
+		return f.create(ctx, spec)
+	}
+	return docker.ContainerCreateResult{}, nil
 }
 
 var sampleContainers = []container.Summary{

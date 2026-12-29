@@ -53,11 +53,30 @@ func detailEngine(logs func(ctx context.Context, id string, opts docker.LogOptio
 	}
 }
 
-func openDetail(t *testing.T, a *App, tt *ui.Tester) {
+// newDetailApp builds an App whose background jobs and UI posts are queued
+// behind a mutex (threadedScheduler) and returns a pumper that runs them on the
+// test goroutine. The detail view starts a real stats ticker goroutine; queuing
+// posts instead of running them inline keeps that ticker from writing app state
+// concurrently with the test, and markClosed stops it at cleanup.
+func newDetailApp(t *testing.T, engine *fakeEngine) (*App, *ui.Tester, *pumper) {
+	t.Helper()
+	sched := &threadedScheduler{}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	tt := ui.NewTester(a.view, 1040, 720)
+	tt.Frame()
+	t.Cleanup(a.markClosed)
+	return a, tt, newPumper(sched)
+}
+
+func openDetail(t *testing.T, a *App, tt *ui.Tester, p *pumper) {
 	t.Helper()
 	a.RefreshContainers()
+	p.until(t, "containers loaded", func() bool { return a.ContainersState() == LoadLoaded })
 	tt.Frame()
 	click(t, tt, "web")
+	p.until(t, "detail loaded", func() bool {
+		return a.detail.InspectState != LoadLoading && a.detail.LogsState != LoadLoading
+	})
 	tt.Frame()
 	if a.Page() != pageDetail {
 		t.Fatalf("page = %q, want detail; texts: %v", a.Page(), tt.Texts())
@@ -71,8 +90,8 @@ func TestDetailShowsInspectSummaryAndLogs(t *testing.T) {
 		gotID, gotOpts = id, opts
 		return io.NopCloser(strings.NewReader("line one\nline two\n")), nil
 	})
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 
 	if gotID != "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
 		t.Fatalf("Logs id = %q", gotID)
@@ -95,6 +114,8 @@ func TestDetailShowsInspectSummaryAndLogs(t *testing.T) {
 
 	// Back returns to the list and reloads it.
 	click(t, tt, "Back")
+	p.until(t, "containers reloaded", func() bool { return a.ContainersState() == LoadLoaded })
+	tt.Frame()
 	if a.Page() != pageContainers || !tt.HasText("2 containers") && !tt.HasText("1 container") {
 		t.Fatalf("after Back: page=%q texts=%v", a.Page(), tt.Texts())
 	}
@@ -107,8 +128,8 @@ func TestDetailLogsEmpty(t *testing.T) {
 	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader("")), nil
 	})
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	if !tt.HasText("No logs to show.") {
 		t.Fatalf("empty logs state: %v", tt.Texts())
 	}
@@ -124,8 +145,8 @@ func TestDetailLogsNilStreamDoesNotPanic(t *testing.T) {
 	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
 		return nil, nil
 	})
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	if a.detail.LogsState != LoadLoaded {
 		t.Fatalf("logs state = %v, want LoadLoaded", a.detail.LogsState)
 	}
@@ -142,8 +163,8 @@ func TestDetailLogsErrorAndRetry(t *testing.T) {
 		}
 		return io.NopCloser(strings.NewReader("recovered line\n")), nil
 	})
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	if !tt.HasText("Docker refused the request: container is not running") || !tt.HasText("Retry logs") {
 		t.Fatalf("logs error not shown: %v", tt.Texts())
 	}
@@ -152,6 +173,8 @@ func TestDetailLogsErrorAndRetry(t *testing.T) {
 	}
 	fail = false
 	click(t, tt, "Retry logs")
+	p.until(t, "logs reloaded", func() bool { return a.detail.LogsState == LoadLoaded })
+	tt.Frame()
 	if !tt.HasText("recovered line") || tt.HasText("Retry logs") {
 		t.Fatalf("after Retry logs: %v", tt.Texts())
 	}
@@ -170,8 +193,8 @@ func TestDetailInspectUnreachableAndRetry(t *testing.T) {
 		}
 		return sampleInspect(true), nil
 	}
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	for _, want := range []string{"Docker daemon unreachable", "Daemon endpoint: " + host, "Socket: /tmp/dockhand-detail.sock", "Retry"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q; texts: %v", want, tt.Texts())
@@ -179,6 +202,10 @@ func TestDetailInspectUnreachableAndRetry(t *testing.T) {
 	}
 	fail = false
 	click(t, tt, "Retry")
+	p.until(t, "detail reloaded", func() bool {
+		return a.detail.InspectState == LoadLoaded && a.detail.LogsState != LoadLoading
+	})
+	tt.Frame()
 	for _, want := range []string{"nginx:latest", "3 variables", "log line", "Connected"} {
 		if !tt.HasText(want) {
 			t.Errorf("after retry missing %q; texts: %v", want, tt.Texts())
@@ -209,10 +236,14 @@ func TestDetailActionStopRefreshesInspect(t *testing.T) {
 		mu.Unlock()
 		return nil
 	}
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	beforeLogs := logCalls
 	click(t, tt, "Stop")
+	p.until(t, "detail refreshed", func() bool {
+		return a.notice.text != "" && a.detail.InspectState == LoadLoaded && a.detail.LogsState != LoadLoading
+	})
+	tt.Frame()
 	if stopped != "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
 		t.Fatalf("Stop id = %q", stopped)
 	}
@@ -249,6 +280,7 @@ func TestDetailLogsStreamAndStopFollowing(t *testing.T) {
 	})
 	sched := &threadedScheduler{}
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	t.Cleanup(a.markClosed)
 	tt := ui.NewTester(a.view, 1040, 720)
 	tt.Frame()
 
@@ -331,8 +363,8 @@ func TestDetailLogsTailOption(t *testing.T) {
 		tailSeen = opts.Tail
 		return io.NopCloser(strings.NewReader("x\n")), nil
 	})
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	if tailSeen != "200" {
 		t.Fatalf("default tail = %q", tailSeen)
 	}
@@ -341,6 +373,7 @@ func TestDetailLogsTailOption(t *testing.T) {
 		t.Fatalf("tail select popup did not open; texts: %v", tt.Texts())
 	}
 	click(t, tt, "500")
+	p.until(t, "logs reloaded", func() bool { return a.detail.LogsState == LoadLoaded })
 	if a.detail.LogsTail != "500" || tailSeen != "500" {
 		t.Fatalf("tail = %q, seen = %q; texts: %v", a.detail.LogsTail, tailSeen, tt.Texts())
 	}
@@ -372,14 +405,18 @@ func TestDetailRemoveReturnsToList(t *testing.T) {
 		return []container.Summary{{ID: "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Names: []string{"/web"}, Image: "nginx:latest", State: container.StateRunning, Status: "Up 2 hours"}}, nil
 	}
 
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 
 	click(t, tt, "Remove")
 	if a.confirm == nil {
 		t.Fatal("Remove did not open a confirmation")
 	}
 	click(t, tt, "Remove") // confirm the removal
+	p.until(t, "removed and returned to list", func() bool {
+		return a.page == pageContainers && a.ContainersState() == LoadLoaded
+	})
+	tt.Frame()
 
 	if !removed {
 		t.Fatal("Remove was not called")

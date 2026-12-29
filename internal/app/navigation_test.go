@@ -136,13 +136,14 @@ func TestSidebarContainersFromDetailReturnsToList(t *testing.T) {
 		return io.NopCloser(strings.NewReader("log line\n")), nil
 	})
 	engine.listImages = func(context.Context, bool) ([]image.Summary, error) { return sampleImages(), nil }
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	if a.Page() != pageDetail {
 		t.Fatalf("page = %q", a.Page())
 	}
 
 	click(t, tt, "Containers")
+	p.until(t, "containers reloaded", func() bool { return a.ContainersState() == LoadLoaded })
 	if a.Page() != pageContainers {
 		t.Fatalf("page = %q after clicking Containers from detail; texts: %v", a.Page(), tt.Texts())
 	}

@@ -78,6 +78,7 @@ func (a *App) imagesView(c *ui.Context) {
 		prune.Disabled(a.pruning || a.imagesState != LoadLoaded)
 		ui.Button(c, "Refresh").OnClick(a.RefreshImages)
 	})
+	a.pullBar(c)
 
 	switch a.imagesState {
 	case LoadIdle:

@@ -106,6 +106,24 @@ type Engine interface {
 	PruneImages(ctx context.Context) (PruneResult, error)
 	// RemoveVolume deletes a volume by name.
 	RemoveVolume(ctx context.Context, name string, force bool) error
+
+	// Exec runs a command in a container and returns its combined output and
+	// exit code. Cancel ctx to abort the command and close the connection.
+	Exec(ctx context.Context, containerID string, cmd []string, tty bool) (ExecResult, error)
+	// Stats returns one point-in-time resource sample for a container.
+	Stats(ctx context.Context, containerID string) (StatsSample, error)
+	// Events streams daemon events since a timestamp or duration ("" for
+	// live events). The stream's Events channel closes when ctx is done or the
+	// stream ends; its Err channel carries the subscription's terminal failure,
+	// if any, such as an immediate connection error or a mid-stream decode
+	// failure. Callers should reopen the stream after receiving an error.
+	Events(ctx context.Context, since string) (EventStream, error)
+	// ImagePull pulls ref into the daemon and calls progress for each message.
+	ImagePull(ctx context.Context, ref string, progress func(PullProgress)) (PullResult, error)
+	// ContainerCreate creates a container described by spec and returns its ID.
+	// When creation succeeds but AutoStart fails, the result's StartErr holds
+	// the distinct start failure while ID is set.
+	ContainerCreate(ctx context.Context, spec ContainerSpec) (ContainerCreateResult, error)
 }
 
 // Options configures New.
