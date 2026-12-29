@@ -220,7 +220,7 @@ func actorLabel(ev docker.Event) string {
 func (a *App) eventsView() {
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
 		typography.Heading("Events", 3).Style(s.SingleLine(true))
-		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
+		ui.Show(func() bool { return a.eventsStreaming.Get() && a.eventsState.Get() == LoadLoaded }, func() {
 			display.StatusBadge("Live", true).Style(s.AlignSelf(s.Center))
 		})
 		ui.Spacer()

@@ -138,16 +138,16 @@ func (a *App) execSection() {
 				}
 				ui.Textf("Exit code %d", d.exec.ExitCode.Get()).Style(s.FontSize(12), s.FontWeight(550), s.TextColor(color), s.SingleLine(true))
 				if d.exec.Truncated.Get() {
-					ui.Text("Output was truncated; only the first part is shown.").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.Text("Output was truncated; only the first part is shown.").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
 				}
 				out := strings.TrimRight(d.exec.Output.Get(), "\n")
 				if out == "" {
 					out = "(no output)"
 				}
-				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(6, 8), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+				ui.ScrollView().Label("Command output").Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(80), s.Padding(6, 8), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
 					ui.Text(out).Style(s.FontSize(11.5), s.Font("monospace"), s.Width(s.Fill))
 				})
 			}
 		})
-	}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(134), s.Padding(10, 12))
+	}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(s.MaxContent), s.MinHeight(134), s.Padding(10, 12))
 }

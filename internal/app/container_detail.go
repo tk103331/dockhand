@@ -134,17 +134,20 @@ func (a *App) detailView() {
 	}, func() {
 		body := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(12))
 		size := body.Size()
-		// Scroll short columns when a notice or the window leaves too little
-		// room. At normal heights let logs and command output fill the space.
+		// Let logs fill the left column unless the inspect panel leaves too little room.
 		scroll := s.When(func() bool { return size.Get().Height < 370 }, s.Overflow(s.Scroll))
 		body.Children(func() {
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill), s.Gap(10), scroll).Children(func() {
 				a.inspectSection()
 				a.logsSection()
 			})
-			ui.Column().Style(s.Width(320), s.When(compactWindow(), s.Width(284)), s.NoShrink(true), s.Height(s.Fill), s.Gap(10), scroll).Children(func() {
-				a.statsSection()
-				a.execSection()
+			// The two cards can exceed the viewport even at intermediate heights.
+			// Give Exec any spare room inside the scrollable column.
+			ui.ScrollView().Style(s.Width(320), s.When(compactWindow(), s.Width(284)), s.NoShrink(true), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.MinHeight(s.Fill), s.Gap(10)).Children(func() {
+					a.statsSection()
+					a.execSection()
+				})
 			})
 		})
 	})
@@ -276,11 +279,11 @@ func (a *App) logsSection() {
 		choice.Dropdown("Log lines", logTailOptions, d.LogsTail).Key("logs-tail").Style(s.Width(76), s.MinWidth(76), s.Height(28), s.Padding(2, 6)).OnChange(a.loadLogs)
 		ui.Show(compactWindow(), func() {
 			ui.Show(d.LogsFollow, func() {
-				button.IconButton("Stop following", "pause", a.stopFollowing).Style(s.Size(28))
+				button.IconButton("Stop following", "pause", a.stopFollowing).Key("logs-stop").Style(s.Size(28))
 			}, func() {
-				button.IconButton("Follow", "play", a.startFollowing).Style(s.Size(28))
+				button.IconButton("Follow", "play", a.startFollowing).Key("logs-follow").Style(s.Size(28))
 			})
-			button.IconButton("Reload logs", "refresh-cw", a.loadLogs).Style(s.Size(28))
+			button.IconButton("Reload logs", "refresh-cw", a.loadLogs).Key("logs-reload").Style(s.Size(28))
 		}, func() {
 			ui.Show(d.LogsFollow, func() {
 				button.Soft("Stop following", a.stopFollowing).Key("logs-stop").Style(s.Height(28), s.Padding(2, 8))

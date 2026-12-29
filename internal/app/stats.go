@@ -159,6 +159,8 @@ func (a *App) tickStats() {
 // I/O and a small CPU history sparkline.
 func (a *App) statsSection() {
 	st := &a.detail.stats
+	// Preserve the pointer's fraction of the plot as polling rebuilds the series.
+	hoverX := ui.NewSignal(float32(-1))
 	layout.Panel(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			sectionHeading("Stats", "activity")
@@ -199,7 +201,7 @@ func (a *App) statsSection() {
 				ui.Textf("%.2f%%", sm.CPUPercent).Style(s.FontSize(18), s.FontWeight(600), s.FontFeatures("tnum"))
 			})
 			if len(st.Points.Get()) >= 2 {
-				cpuChart(st.Points.Get())
+				cpuChart(st.Points.Get(), hoverX)
 			}
 			statRow("Memory", formatBytes(int64(sm.MemoryUsage))+" / "+formatBytes(int64(sm.MemoryLimit)))
 			if sm.MemoryLimit > 0 {
@@ -242,7 +244,7 @@ func cpuAxisMax(points []float64) float64 {
 
 // cpuChart draws the rolling CPU percentage as a line in a small plot scaled
 // from 0 to the observed maximum (at least 100%).
-func cpuChart(points []float64) {
+func cpuChart(points []float64, hoverX *ui.Signal[float32]) {
 	// Copy the samples: the Draw callback may run on later frames, after the
 	// view has appended new ones.
 	pts := append([]float64(nil), points...)
@@ -264,7 +266,13 @@ func cpuChart(points []float64) {
 	}
 	// Sparkline auto-scales to the sample extent. Keep the labeled zero
 	// baseline and multicore scale, and show the exact sample under the pointer.
-	hot := ui.NewSignal(-1)
+	hot := ui.NewMemo(func() int {
+		x := hoverX.Get()
+		if x < 0 {
+			return -1
+		}
+		return int(math.Round(float64(x) * float64(len(pts)-1)))
+	})
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 		typography.Caption("CPU history")
 		ui.Spacer()
@@ -284,11 +292,11 @@ func cpuChart(points []float64) {
 		size := area.Size()
 		area.Role(ui.RoleImage).Label("CPU samples").OnPointerMove(func(x, _ float32) {
 			if w := size.Peek().Width; w > 0 {
-				hot.Set(int(math.Round(float64(min(max(x/w, 0), 1)) * float64(len(pts)-1))))
+				hoverX.Set(min(max(x/w, 0), 1))
 			}
 		}).OnHover(func(in bool) {
 			if !in {
-				hot.Set(-1)
+				hoverX.Set(-1)
 			}
 		})
 		ui.Effect(func() { hot.Get(); area.Repaint() })

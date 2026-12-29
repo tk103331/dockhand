@@ -9,7 +9,6 @@ import (
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
-	"github.com/ELY-Open-Source/CrychicUI/input"
 	"github.com/ELY-Open-Source/CrychicUI/overlay"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo/style"
@@ -230,16 +229,20 @@ func (a *App) createDialog() {
 	}}, func() {
 		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(func() float32 { return size.Get().Height - 180 })).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(3)).Children(func() {
-				// TextField's outer column cannot request focus for the inner editor.
+				// Focus and automation keys belong on the editors inside the fields.
+				singleLine := style.Of(style.Width(style.Fill), style.Background(style.Palette.Background), style.Padding(8, 12))
 				createField("Image", func() {
 					ui.TextInput(f.Image).Placeholder("e.g. alpine:latest").Key("create-image").
-						Label("Image").AutoFocus().Disabled(f.Running).
-						Style(style.Width(style.Fill), style.Background(style.Palette.Background), style.Padding(8, 12))
+						Label("Image").AutoFocus().Style(singleLine).Disabled(f.Running)
 				})
-				input.TextField("Name (optional)", f.Name, input.TextFieldOptions{Placeholder: "Leave empty for a generated name"}).
-					Key("create-name").Disabled(f.Running)
-				input.TextField("Command", f.Command, input.TextFieldOptions{Placeholder: "Arguments passed to the image entrypoint"}).
-					Key("create-command").Disabled(f.Running)
+				createField("Name (optional)", func() {
+					ui.TextInput(f.Name).Placeholder("Leave empty for a generated name").Key("create-name").
+						Label("Name (optional)").Style(singleLine).Disabled(f.Running)
+				})
+				createField("Command", func() {
+					ui.TextInput(f.Command).Placeholder("Arguments passed to the image entrypoint").Key("create-command").
+						Label("Command").Style(singleLine).Disabled(f.Running)
+				})
 				// Keep Docker's multiline KEY=value and host:container/proto syntax.
 				multiline := style.Of(style.Height(56), style.MinHeight(56), style.Background(style.Palette.Background), style.Width(style.Fill))
 				createField("Environment variables", func() {

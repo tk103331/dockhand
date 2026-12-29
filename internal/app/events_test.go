@@ -41,9 +41,12 @@ func TestEventsStreamsNewestFirstAndRenders(t *testing.T) {
 	if a.Page() != pageEvents {
 		t.Fatalf("page = %q, want events", a.Page())
 	}
+	if !tt.HasText("Subscribing to Docker events…") || !tt.HasText("Pause") || tt.HasExactText("Live") {
+		t.Fatalf("unexpected subscription state: %v", tt.Texts())
+	}
 	p.until(t, "events subscribed", func() bool { return a.eventsState.Get() == LoadLoaded && a.eventsStreaming.Get() })
 	tt.Frame()
-	if !tt.HasText("Waiting for events…") {
+	if !tt.HasText("Waiting for events…") || !tt.HasExactText("Live") {
 		t.Fatalf("waiting state missing; texts: %v", tt.Texts())
 	}
 
@@ -179,11 +182,13 @@ func TestEventsNilStreamIsEmptyStream(t *testing.T) {
 func TestEventsPauseWhileLoadingShowsPaused(t *testing.T) {
 	sched := &manualScheduler{}
 	a := New(Options{Engine: &fakeEngine{host: "unix:///x"}, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
-	a.startEvents()
+	tt := ui.NewTester(a.view, 1040, 720)
+	a.navigate(pageEvents)
+	tt.Frame()
 	if a.eventsState.Get() != LoadLoading || !a.eventsStreaming.Get() {
 		t.Fatalf("state=%v streaming=%v", a.eventsState.Get(), a.eventsStreaming.Get())
 	}
-	a.toggleEvents() // pause before the subscription finished loading
+	click(t, tt, "Pause") // pause before the subscription finished loading
 	if a.eventsState.Get() != LoadLoaded || a.eventsStreaming.Get() || !a.eventsPaused.Get() {
 		t.Fatalf("after pause while loading: state=%v streaming=%v paused=%v", a.eventsState.Get(), a.eventsStreaming.Get(), a.eventsPaused.Get())
 	}

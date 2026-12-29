@@ -257,12 +257,11 @@ func (a *App) containerAction(id, verb string) {
 				a.notice.Set(notice{text: fmt.Sprintf("%s %s.", pastTense(verb), name)})
 			}
 			if a.page.Get() == pageDetail && a.detail.ID.Get() == id {
-				if verb == actionRemove {
-					// The open container is gone; re-inspecting it would strand
-					// the user on a not-found error. Return to the list.
-					a.backToContainers()
-				} else {
+				if verb != actionRemove {
 					a.refreshDetail()
+				} else if err == nil {
+					// Leave the detail and its error notice intact on failure.
+					a.backToContainers()
 				}
 				return
 			}

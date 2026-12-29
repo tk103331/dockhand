@@ -28,14 +28,24 @@ type imageRow struct {
 // imageRowsOf expands images into table rows.
 func imageRowsOf(imgs []image.Summary) []imageRow {
 	var rows []imageRow
+	seen := make(map[string]bool, len(imgs)) // removal references double as table keys
 	for _, im := range imgs {
-		if len(im.RepoTags) == 0 {
-			rows = append(rows, imageRow{img: im, repo: "<none>", tag: "<none>", ref: im.ID})
-			continue
-		}
+		tagged := false
 		for _, rt := range im.RepoTags {
+			if rt == "<none>:<none>" { // Docker API 1.42 and earlier
+				continue
+			}
+			tagged = true
+			if seen[rt] {
+				continue
+			}
+			seen[rt] = true
 			repo, tag := splitRepoTag(rt)
 			rows = append(rows, imageRow{img: im, repo: repo, tag: tag, ref: rt})
+		}
+		if !tagged && !seen[im.ID] {
+			seen[im.ID] = true
+			rows = append(rows, imageRow{img: im, repo: "<none>", tag: "<none>", ref: im.ID})
 		}
 	}
 	return rows

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"dockhand/internal/docker"
 )
@@ -55,6 +56,39 @@ func TestDetailExecRunsAndShowsOutput(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q; texts: %v", want, tt.Texts())
 		}
+	}
+}
+
+func TestCompactExecTruncatedOutputVisible(t *testing.T) {
+	engine := quietLogsEngine()
+	output := strings.Repeat("command output\n", 40)
+	engine.exec = func(context.Context, string, []string, bool) (docker.ExecResult, error) {
+		return docker.ExecResult{Output: output, Truncated: true}, nil
+	}
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
+	a.detail.stats.State.Set(LoadLoaded)
+	a.detail.stats.Points.Set([]float64{10, 20})
+	a.notice.Set(notice{text: "Created container web."})
+	tt.Resize(760, 520)
+	a.detail.exec.Cmd.Set("ls")
+	a.runExec()
+	p.until(t, "exec finished", func() bool { return a.detail.exec.HasResult.Get() })
+	tt.Frame()
+	tt.Advance(time.Second)
+	stats, ok := tt.Find("Stats")
+	if !ok {
+		t.Fatal("missing stats heading")
+	}
+	tt.Scroll(stats.Center(), 0, 600)
+	tt.Advance(time.Second)
+	for _, label := range []string{"Created container web.", "Exit code 0", "Output was truncated; only the first part is shown.", "Command output"} {
+		if node, ok := tt.AccessNamed(label); !ok || node.Offscreen || node.Bounds.H < node.UnclippedBounds.H-1 {
+			t.Errorf("%q is not visible: %v", label, node.Bounds)
+		}
+	}
+	if text, ok := tt.AccessNamed(strings.TrimSpace(output)); !ok || text.Bounds.H < 40 {
+		t.Fatalf("expected several visible output lines, got bounds %v", text.Bounds)
 	}
 }
 

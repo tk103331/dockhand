@@ -93,6 +93,40 @@ func TestImagesPopulatedTable(t *testing.T) {
 	}
 }
 
+func TestImagesLegacyDanglingRemoveByID(t *testing.T) {
+	imgs := sampleImages()
+	for i := range imgs {
+		imgs[i].RepoTags = []string{"<none>:<none>"}
+	}
+	imgs = append(imgs, image.Summary{ID: "sha256:333333333333", RepoTags: []string{"app:v1", "app:v1"}})
+	var removed string
+	_, tt := newImagesApp(t, &fakeEngine{
+		listImages: func(context.Context, bool) ([]image.Summary, error) { return imgs, nil },
+		removeImage: func(_ context.Context, ref string, _ docker.ImageRemoveOptions) error {
+			removed = ref
+			return nil
+		},
+	})
+	if !tt.HasExactText("3 images") || !tt.HasText("<none>") || !tt.HasText("app") {
+		t.Fatalf("expected two dangling images and one tag: %v", tt.Texts())
+	}
+	// Click the second row by its displayed ID, independently of the row key.
+	id, ok := tt.Find(shortImageID(imgs[1].ID))
+	button, found := tt.AccessByRole(ui.RoleButton, "Remove")
+	if !ok || !found {
+		t.Fatalf("missing ID or Remove button: %v", tt.Texts())
+	}
+	tt.ClickAt(ui.Point{X: button.Bounds.Center().X, Y: id.Center().Y})
+	tt.Frame()
+	if !tt.HasExactText(`Remove image "` + imgs[1].ID + `"?`) {
+		t.Fatalf("wrong confirmation: %v", tt.Texts())
+	}
+	click(t, tt, "Remove")
+	if removed != imgs[1].ID {
+		t.Fatalf("removed %q, want %q", removed, imgs[1].ID)
+	}
+}
+
 func TestImagesFilterBox(t *testing.T) {
 	engine := &fakeEngine{
 		host:       "unix:///var/run/docker.sock",

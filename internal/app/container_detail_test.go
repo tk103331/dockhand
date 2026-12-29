@@ -379,6 +379,22 @@ func TestDetailLogsTailOption(t *testing.T) {
 	}
 }
 
+func TestDetailRemoveFailureKeepsError(t *testing.T) {
+	engine := quietLogsEngine()
+	engine.remove = func(context.Context, string, docker.RemoveOptions) error {
+		return &docker.Error{Op: "Remove", Kind: docker.KindConflict, Message: "removal refused"}
+	}
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
+	click(t, tt, "Remove")
+	click(t, tt, "Remove")
+	p.until(t, "removal finished", func() bool { return len(a.pending.Get()) == 0 })
+	tt.Frame()
+	if a.Page() != pageDetail || !a.notice.Get().err || !tt.HasText("Could not remove web: removal refused") || !tt.HasText("Inspect") {
+		t.Fatalf("failed removal: page=%q texts=%v", a.Page(), tt.Texts())
+	}
+}
+
 // TestDetailRemoveReturnsToList is the regression test for removing the
 // container that is open in the detail view: it must return to the list
 // instead of re-inspecting a deleted container and stranding the user on a
