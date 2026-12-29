@@ -121,6 +121,12 @@ func (a *App) stopPull() {
 		a.pullCancel = nil
 	}
 	a.pullRunning = false
+	// Clear the transient status tail so a pull interrupted by leaving the
+	// Images page does not leave unfinished download messages behind when the
+	// user returns.
+	a.pullStatus = nil
+	a.pullErr = ""
+	a.pullProgress = -1
 }
 
 // appendPullStatus adds one line to the pull status tail, dropping the oldest

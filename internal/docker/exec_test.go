@@ -147,6 +147,28 @@ func TestExecWaitsForCompletionBeforeTrustingExitCode(t *testing.T) {
 	}
 }
 
+func TestExecRejectsMissingExecIdentity(t *testing.T) {
+	c, _ := newFakeClient(t, "1.56")
+	_, err := c.Exec(context.Background(), "cempty", []string{"sh"}, false)
+	if err == nil {
+		t.Fatal("Exec(cempty) succeeded, want an error for an inspect with no exec identity")
+	}
+	if de, ok := AsError(err); !ok || de.Op != "Exec" || de.Kind != KindUnknown {
+		t.Fatalf("Exec(cempty) = %#v, want a typed unknown exec error", err)
+	}
+}
+
+func TestExecRejectsMismatchedExecIdentity(t *testing.T) {
+	c, _ := newFakeClient(t, "1.56")
+	_, err := c.Exec(context.Background(), "cmismatch", []string{"sh"}, false)
+	if err == nil {
+		t.Fatal("Exec(cmismatch) succeeded, want an error for a mismatched exec identity")
+	}
+	if de, ok := AsError(err); !ok || de.Op != "Exec" || de.Kind != KindUnknown {
+		t.Fatalf("Exec(cmismatch) = %#v, want a typed unknown exec error", err)
+	}
+}
+
 func TestExecInvalidArguments(t *testing.T) {
 	c, d := newFakeClient(t, "1.56")
 	ctx := context.Background()

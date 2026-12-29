@@ -97,3 +97,20 @@ func TestImagePullRejectsEmptyAndInterruptedStreams(t *testing.T) {
 		}
 	}
 }
+
+func TestImagePullRejectsIncompleteStreams(t *testing.T) {
+	c, _ := newFakeClient(t, "1.56")
+	// halfdone: EOF right after an incomplete Downloading record.
+	// partial: one layer completes, a second is left mid-transfer, then EOF.
+	// meaningless: records that carry no completion signal.
+	for _, ref := range []string{"halfdone", "partial", "meaningless"} {
+		_, err := c.ImagePull(context.Background(), ref, nil)
+		if err == nil {
+			t.Errorf("ImagePull(%s) succeeded, want an error for an incomplete pull", ref)
+			continue
+		}
+		if de, ok := AsError(err); !ok || de.Op != "ImagePull" {
+			t.Errorf("ImagePull(%s) = %#v, want a typed ImagePull error", ref, err)
+		}
+	}
+}

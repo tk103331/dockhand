@@ -211,3 +211,35 @@ func TestEventsAsyncErrorRendered(t *testing.T) {
 		t.Fatalf("err=%q streaming=%v", a.eventsErr, a.eventsStreaming)
 	}
 }
+
+// TestEventsTerminalErrorWinsOverClosedEvents is the regression test for a
+// subscription failure disappearing nondeterministically: when the producer
+// buffers a terminal error then closes both channels, the reader may select the
+// closed Events channel and record normal completion. The reader must drain the
+// error first, every time.
+func TestEventsTerminalErrorWinsOverClosedEvents(t *testing.T) {
+	const msg = "Docker returned an error: events exploded"
+	for i := 0; i < 200; i++ {
+		events := make(chan docker.Event)
+		close(events)
+		errs := make(chan error, 1)
+		errs <- &docker.Error{Op: "Events", Kind: docker.KindInternal, Host: "unix:///x", Message: msg}
+		close(errs)
+
+		sched := &threadedScheduler{}
+		engine := &fakeEngine{
+			host: "unix:///x",
+			events: func(context.Context, string) (docker.EventStream, error) {
+				return docker.EventStream{Events: events, Err: errs}, nil
+			},
+		}
+		a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+		p := newPumper(sched)
+		a.navigate(pageEvents)
+		p.until(t, "events settled", func() bool { return !a.eventsStreaming })
+		a.markClosed()
+		if a.eventsState != LoadError || a.eventsErr != msg {
+			t.Fatalf("iteration %d: terminal error was lost: state=%v err=%q", i, a.eventsState, a.eventsErr)
+		}
+	}
+}

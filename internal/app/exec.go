@@ -39,7 +39,12 @@ func (a *App) runExec() {
 	}
 	a.detail.exec.Err = ""
 	cmd := strings.TrimSpace(d.exec.Cmd)
-	argv := splitCommand(cmd)
+	argv, err := splitCommand(cmd)
+	if err != nil {
+		d.exec.Err = err.Error()
+		a.invalidate()
+		return
+	}
 	if len(argv) == 0 {
 		d.exec.Err = "Enter a command to run."
 		a.invalidate()

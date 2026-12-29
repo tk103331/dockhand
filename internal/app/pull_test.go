@@ -213,3 +213,32 @@ func TestPullCanceledOnNavigateAway(t *testing.T) {
 		t.Fatal("pull context not canceled on navigate away")
 	}
 }
+
+func TestPullCanceledOnNavigateAwayClearsStatusTail(t *testing.T) {
+	sched := &threadedScheduler{}
+	release := make(chan struct{})
+	defer close(release)
+	engine := &fakeEngine{
+		host: "unix:///x",
+		pull: func(_ context.Context, _ string, progress func(docker.PullProgress)) (docker.PullResult, error) {
+			progress(docker.PullProgress{Status: "Downloading", ID: "layer1", Current: 30, Total: 100})
+			<-release
+			return docker.PullResult{}, context.Canceled
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	defer a.markClosed()
+	p := newPumper(sched)
+	a.page = pageImages
+	a.pullRef = "alpine"
+	a.pullImage()
+	p.until(t, "pull progress", func() bool { return len(a.pullStatus) > 0 })
+	if !a.pullRunning || len(a.pullStatus) == 0 {
+		t.Fatalf("pull state before leaving: running=%v status=%v", a.pullRunning, a.pullStatus)
+	}
+
+	a.navigate(pageContainers)
+	if a.pullRunning || len(a.pullStatus) != 0 || a.pullErr != "" {
+		t.Fatalf("stale pull status after navigating away: running=%v status=%v err=%q", a.pullRunning, a.pullStatus, a.pullErr)
+	}
+}

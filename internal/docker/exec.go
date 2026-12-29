@@ -111,6 +111,9 @@ func (c *Client) Exec(ctx context.Context, containerID string, cmd []string, tty
 	if tty {
 		_, readErr = io.Copy(out, attach.Reader)
 	} else {
+		// Known limitation: moby's stdcopy allocates a whole frame before the
+		// capped writer can discard it, so a single oversized frame briefly
+		// costs its full size in memory. Frames are small in practice.
 		_, readErr = stdcopy.StdCopy(out, out, attach.Reader)
 	}
 	if readErr != nil {
@@ -130,7 +133,17 @@ func (c *Client) Exec(ctx context.Context, containerID string, cmd []string, tty
 		if err != nil {
 			return ExecResult{}, c.wrap("Exec", err)
 		}
-		if id := strings.TrimSpace(ins.ID); id != "" && id != create.ID {
+		switch id := strings.TrimSpace(ins.ID); {
+		case id == "":
+			// An inspected exec with no identity cannot be the exec we created;
+			// a daemon returning {} must not be treated as a successful exit.
+			return ExecResult{}, &Error{
+				Op:      "Exec",
+				Kind:    KindUnknown,
+				Host:    c.host,
+				Message: "The Docker daemon did not return an exec identity.",
+			}
+		case id != create.ID:
 			return ExecResult{}, &Error{
 				Op:      "Exec",
 				Kind:    KindUnknown,

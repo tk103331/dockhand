@@ -206,6 +206,29 @@ func TestCreateFormValidationAndEngineError(t *testing.T) {
 	}
 }
 
+func TestCreateFormCommandSyntaxErrorShownBeforeDocker(t *testing.T) {
+	createCalls := 0
+	engine := &fakeEngine{
+		host: "unix:///x",
+		create: func(context.Context, docker.ContainerSpec) (docker.ContainerCreateResult, error) {
+			createCalls++
+			return docker.ContainerCreateResult{}, nil
+		},
+	}
+	a, tt := newContainersApp(t, engine)
+	click(t, tt, "Run container")
+	a.create.Image = "alpine:latest"
+	a.create.Command = `echo hi\`
+	tt.Frame()
+	click(t, tt, "Create container")
+	if createCalls != 0 {
+		t.Fatal("ContainerCreate called for a command with a dangling escape")
+	}
+	if !strings.Contains(a.create.Err, "dangling backslash") || !tt.HasText(a.create.Err) {
+		t.Fatalf("command syntax error not shown inline: err=%q texts=%v", a.create.Err, tt.Texts())
+	}
+}
+
 func TestCreateFormNilEngineShowsInlineError(t *testing.T) {
 	a, tt := newContainersApp(t, &fakeEngine{host: "unix:///x"})
 	a.engine = nil
@@ -284,6 +307,45 @@ func TestCreateStaleResultAcrossReopenDropped(t *testing.T) {
 	sched.runPosts()
 	if a.detail.ID != "secondid" {
 		t.Fatalf("stale first create overwrote second: detail.ID=%q", a.detail.ID)
+	}
+}
+
+func TestCreateReopenBeforeResubmitDropsInFlightResult(t *testing.T) {
+	sched := &manualScheduler{}
+	release := make(chan struct{})
+	engine := &fakeEngine{
+		host: "unix:///x",
+		create: func(_ context.Context, _ docker.ContainerSpec) (docker.ContainerCreateResult, error) {
+			<-release
+			return docker.ContainerCreateResult{ID: "oldid"}, nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	defer a.markClosed()
+
+	a.openCreateForm()
+	a.create.Image = "alpine"
+	a.create.Name = "old"
+	a.createContainer() // in flight; its generation must be invalidated by reopen
+	if !a.create.Running {
+		t.Fatal("create not marked running")
+	}
+
+	a.openCreateForm() // reopen resets the form and invalidates the in-flight request
+	if a.create.Running || a.create.Image != "" || a.create.Name != "" {
+		t.Fatalf("reopened form not fresh: %+v", a.create)
+	}
+
+	close(release)
+	sched.runJob(0)
+	sched.runPosts()
+
+	// The stale completion must not clobber the fresh form or navigate away.
+	if !a.create.Open || a.create.Running || a.create.Image != "" || a.create.Name != "" {
+		t.Fatalf("stale create clobbered the reopened form: %+v", a.create)
+	}
+	if a.Page() != pageContainers || a.detail.ID != "" {
+		t.Fatalf("stale create navigated away: page=%q detail.ID=%q", a.Page(), a.detail.ID)
 	}
 }
 

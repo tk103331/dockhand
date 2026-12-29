@@ -15,8 +15,11 @@ import (
 // createTimeout bounds creating and optionally starting a new container.
 const createTimeout = 60 * time.Second
 
-// openCreateForm opens the Run container dialog with a fresh form.
+// openCreateForm opens the Run container dialog with a fresh form. Advancing
+// createGen invalidates any create still in flight, so a request that started
+// under a previous form cannot complete into the freshly opened one.
 func (a *App) openCreateForm() {
+	a.createGen++
 	a.create = createForm{Open: true, AutoStart: true}
 	a.invalidate()
 }
@@ -126,6 +129,12 @@ func (a *App) createContainer() {
 		a.invalidate()
 		return
 	}
+	command, err := splitCommand(f.Command)
+	if err != nil {
+		f.Err = err.Error()
+		a.invalidate()
+		return
+	}
 	if a.engine == nil {
 		f.Err = "Docker is not configured: no engine is available."
 		a.invalidate()
@@ -135,7 +144,7 @@ func (a *App) createContainer() {
 	spec := docker.ContainerSpec{
 		Image:     image,
 		Name:      name,
-		Command:   splitCommand(f.Command),
+		Command:   command,
 		Env:       env,
 		Ports:     ports,
 		AutoStart: f.AutoStart,

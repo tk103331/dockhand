@@ -85,23 +85,35 @@ func (a *App) startEvents() {
 			errCh = stream.Err
 		}
 
+		finish := func() {
+			a.post(func() {
+				if a.closed || seq != a.eventsSeq {
+					return
+				}
+				a.eventsStreaming = false
+				a.eventsCancel = nil
+				if a.eventsState == LoadLoading {
+					a.eventsState = LoadLoaded
+				}
+			})
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case ev, ok := <-eventsCh:
 				if !ok {
-					a.post(func() {
-						if a.closed || seq != a.eventsSeq {
-							return
-						}
-						a.eventsStreaming = false
-						a.eventsCancel = nil
-						if a.eventsState == LoadLoading {
-							a.eventsState = LoadLoaded
-						}
-					})
-					return
+					// The events channel closed, but a terminal error may still
+					// be buffered on the error channel. Keep waiting for it
+					// instead of recording normal completion and dropping the
+					// failure nondeterministically.
+					eventsCh = nil
+					if errCh == nil {
+						finish()
+						return
+					}
+					continue
 				}
 				got := ev
 				a.post(func() {
@@ -113,8 +125,12 @@ func (a *App) startEvents() {
 			case err, ok := <-errCh:
 				if !ok {
 					// The subscription ended without an error; keep waiting for
-					// the events channel to close.
+					// the events channel to close unless it already has.
 					errCh = nil
+					if eventsCh == nil {
+						finish()
+						return
+					}
 					continue
 				}
 				if err == nil {

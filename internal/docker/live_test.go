@@ -99,14 +99,37 @@ func TestLiveDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Events: %v", err)
 	}
-	evCancel()
+	// Establish the subscription before canceling: an immediate connection or
+	// query failure is delivered asynchronously on Err, so canceling right away
+	// would mask it and log a false "subscription ok".
 	select {
-	case _, ok := <-stream.Events:
-		for ok {
-			_, ok = <-stream.Events
+	case err := <-stream.Err:
+		t.Fatalf("Events subscription failed: %v", err)
+	case <-time.After(2 * time.Second):
+	}
+	evCancel()
+
+	// Drain the (now canceled) stream with a bound, then observe the terminal
+	// error channel rather than assuming the cancel was clean.
+	drainDeadline := time.After(5 * time.Second)
+drain:
+	for {
+		select {
+		case _, ok := <-stream.Events:
+			if !ok {
+				break drain
+			}
+		case <-drainDeadline:
+			t.Fatal("Events channel did not close after cancel")
+		}
+	}
+	select {
+	case err := <-stream.Err:
+		if err != nil {
+			t.Logf("events stream reported %v after cancel", err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("Events channel did not close after cancel")
+		t.Fatal("Events error channel did not close after cancel")
 	}
 	t.Log("events stream opened and canceled cleanly")
 

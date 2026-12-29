@@ -254,6 +254,10 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusCreated, `{"Id":"execbig"}`)
 		case "crunning":
 			writeJSON(w, http.StatusCreated, `{"Id":"execrunning"}`)
+		case "cempty":
+			writeJSON(w, http.StatusCreated, `{"Id":"execempty"}`)
+		case "cmismatch":
+			writeJSON(w, http.StatusCreated, `{"Id":"execmismatch"}`)
 		case "missing":
 			writeErr(w, http.StatusNotFound, "No such container: missing")
 		default:
@@ -274,6 +278,12 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "/exec/execrunning/start" && r.Method == http.MethodPost:
 		_, _ = io.Copy(io.Discard, r.Body)
 		d.hijackExec(w, false)
+	case route == "/exec/execempty/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExec(w, false)
+	case route == "/exec/execmismatch/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExec(w, false)
 	case route == "/exec/exec1/json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"exec1","Running":false,"ExitCode":7,"Pid":42}`)
 	case route == "/exec/exectty/json" && r.Method == http.MethodGet:
@@ -292,6 +302,13 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeJSON(w, http.StatusOK, `{"ID":"execrunning","Running":false,"ExitCode":5,"Pid":45}`)
 		}
+	case route == "/exec/execempty/json" && r.Method == http.MethodGet:
+		// The daemon reports completion but no exec identity: Exec must reject
+		// this rather than returning a false success with exit code 0.
+		writeJSON(w, http.StatusOK, `{"Running":false,"ExitCode":0}`)
+	case route == "/exec/execmismatch/json" && r.Method == http.MethodGet:
+		// The daemon inspected a different exec than the one we created.
+		writeJSON(w, http.StatusOK, `{"ID":"execother","Running":false,"ExitCode":0}`)
 	case route == "/containers/c1/stats" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{
 			"id":"c1",
@@ -357,6 +374,25 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, `{"status":"Pulling from library/interrupted","id":"latest"}`+"\n")
 			_, _ = io.WriteString(w, `{"status":"Downloading","id":"ab`) // truncated
+		case "docker.io/library/halfdone":
+			// A complete Downloading record, then EOF before the transfer
+			// finished: the pull must not report success.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"status":"Pulling from library/halfdone","id":"latest"}`+"\n")
+			_, _ = io.WriteString(w, `{"status":"Downloading","id":"layer1","progressDetail":{"current":50,"total":100}}`+"\n")
+		case "docker.io/library/partial":
+			// One layer completes, a second is left mid-transfer, then EOF.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"status":"Downloading","id":"l1","progressDetail":{"current":100,"total":100}}`+"\n")
+			_, _ = io.WriteString(w, `{"status":"Downloading","id":"l2","progressDetail":{"current":50,"total":100}}`+"\n")
+		case "docker.io/library/meaningless":
+			// Records that carry no completion signal at all.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "{}"+"\n")
+			_, _ = io.WriteString(w, "{}"+"\n")
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)

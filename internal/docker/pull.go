@@ -88,6 +88,13 @@ func (c *Client) ImagePull(ctx context.Context, ref string, progress func(PullPr
 	out := PullResult{Ref: ref}
 	dec := json.NewDecoder(res)
 	saw := false
+	// terminal is set once the daemon confirms the pull finished; Docker's
+	// classic JSON stream ends with a "Status: …" line.
+	terminal := false
+	// outstanding tracks layers whose progress reported an incomplete transfer
+	// (0 < current < total). A layer is removed once it reaches total, so an
+	// EOF with any layer still outstanding is an interrupted pull, not success.
+	outstanding := map[string]struct{}{}
 	for {
 		var msg pullMessage
 		if err := dec.Decode(&msg); err != nil {
@@ -105,6 +112,22 @@ func (c *Client) ImagePull(ctx context.Context, ref string, progress func(PullPr
 						Message: "Docker returned an empty pull stream with no progress.",
 					}
 				}
+				if !terminal {
+					if len(outstanding) > 0 {
+						return PullResult{}, &Error{
+							Op:      "ImagePull",
+							Kind:    KindUnknown,
+							Host:    c.host,
+							Message: "Docker closed the pull stream before the download finished.",
+						}
+					}
+					return PullResult{}, &Error{
+						Op:      "ImagePull",
+						Kind:    KindUnknown,
+						Host:    c.host,
+						Message: "Docker closed the pull stream without reporting a completed pull.",
+					}
+				}
 				return out, nil
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -113,6 +136,24 @@ func (c *Client) ImagePull(ctx context.Context, ref string, progress func(PullPr
 			return PullResult{}, c.wrap("ImagePull", err)
 		}
 		saw = true
+
+		if isTerminalPullStatus(msg.Status) {
+			terminal = true
+		}
+		if msg.ProgressDetail.Total > 0 {
+			key := msg.ID
+			if key == "" {
+				key = msg.Status
+			}
+			if key == "" {
+				key = "*"
+			}
+			if msg.ProgressDetail.Current >= msg.ProgressDetail.Total {
+				delete(outstanding, key)
+			} else {
+				outstanding[key] = struct{}{}
+			}
+		}
 
 		p := PullProgress{
 			Status:  msg.Status,
@@ -161,6 +202,15 @@ func digestFromStatus(status string) string {
 		return strings.TrimSpace(strings.TrimPrefix(status, prefix))
 	}
 	return ""
+}
+
+// isTerminalPullStatus reports whether status is one of the daemon's final
+// pull messages. Docker's classic JSON stream ends the pull with a
+// "Status: …" line (either "Downloaded newer image for …" or "Image is up to
+// date for …"); intermediate messages ("Pulling from …", "Downloading",
+// "Extracting", "Pull complete") never carry that prefix.
+func isTerminalPullStatus(status string) bool {
+	return strings.HasPrefix(strings.TrimSpace(status), "Status: ")
 }
 
 func digestFromAux(aux json.RawMessage) string {

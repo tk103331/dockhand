@@ -29,8 +29,8 @@ func TestDetailExecRunsAndShowsOutput(t *testing.T) {
 		gotID, gotCmd, gotTTY = id, append([]string(nil), cmd...), tty
 		return docker.ExecResult{Output: "hi\n", ExitCode: 0}, nil
 	}
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	for _, want := range []string{"Exec", "Command", "Run"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q; texts: %v", want, tt.Texts())
@@ -40,6 +40,8 @@ func TestDetailExecRunsAndShowsOutput(t *testing.T) {
 	tt.Type("echo hi")
 	tt.Frame()
 	click(t, tt, "Run")
+	p.until(t, "exec finished", func() bool { return !a.detail.exec.Running })
+	tt.Frame()
 	if !called {
 		t.Fatal("Engine.Exec was not called")
 	}
@@ -61,12 +63,14 @@ func TestDetailExecNonZeroExit(t *testing.T) {
 	engine.exec = func(context.Context, string, []string, bool) (docker.ExecResult, error) {
 		return docker.ExecResult{Output: "oops\n", ExitCode: 2}, nil
 	}
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	click(t, tt, "Command")
 	tt.Type("false")
 	tt.Frame()
 	click(t, tt, "Run")
+	p.until(t, "exec finished", func() bool { return !a.detail.exec.Running })
+	tt.Frame()
 	if a.detail.exec.ExitCode != 2 || !a.detail.exec.HasResult {
 		t.Fatalf("exec state = %+v", a.detail.exec)
 	}
@@ -83,12 +87,14 @@ func TestDetailExecEngineErrorShownInline(t *testing.T) {
 	engine.exec = func(context.Context, string, []string, bool) (docker.ExecResult, error) {
 		return docker.ExecResult{}, &docker.Error{Op: "Exec", Kind: docker.KindConflict, Host: "unix:///x", Message: msg}
 	}
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	click(t, tt, "Command")
 	tt.Type("ls")
 	tt.Frame()
 	click(t, tt, "Run")
+	p.until(t, "exec finished", func() bool { return !a.detail.exec.Running })
+	tt.Frame()
 	if a.detail.exec.Err != msg || a.detail.exec.HasResult || a.detail.exec.Running {
 		t.Fatalf("exec state = %+v", a.detail.exec)
 	}
@@ -104,8 +110,8 @@ func TestDetailExecEmptyCommand(t *testing.T) {
 		called = true
 		return docker.ExecResult{}, nil
 	}
-	a, tt := newContainersApp(t, engine)
-	openDetail(t, a, tt)
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
 	click(t, tt, "Command")
 	tt.Type("   ")
 	tt.Frame()
@@ -115,6 +121,27 @@ func TestDetailExecEmptyCommand(t *testing.T) {
 	}
 	if a.detail.exec.Err != "Enter a command to run." || !tt.HasText("Enter a command to run.") {
 		t.Fatalf("state=%+v texts=%v", a.detail.exec, tt.Texts())
+	}
+}
+
+func TestDetailExecCommandSyntaxErrorShownBeforeDocker(t *testing.T) {
+	called := false
+	engine := quietLogsEngine()
+	engine.exec = func(context.Context, string, []string, bool) (docker.ExecResult, error) {
+		called = true
+		return docker.ExecResult{}, nil
+	}
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
+	click(t, tt, "Command")
+	tt.Type("echo hi\\")
+	tt.Frame()
+	click(t, tt, "Run")
+	if called {
+		t.Fatal("Engine.Exec called for a command with a dangling escape")
+	}
+	if !strings.Contains(a.detail.exec.Err, "dangling backslash") || !tt.HasText(a.detail.exec.Err) {
+		t.Fatalf("syntax error not shown inline: err=%q texts=%v", a.detail.exec.Err, tt.Texts())
 	}
 }
 
