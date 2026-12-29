@@ -5,6 +5,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/choice"
+	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
@@ -104,23 +108,20 @@ func (a *App) refreshDetail() {
 func (a *App) detailView() {
 	d := &a.detail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		ui.Button("Back").OnClick(a.backToContainers)
-		ui.Text(d.Name).Style(s.FontSize(20), s.FontWeight(s.Bold), s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.Name)
+		button.IconLabel("Back", "arrow-left", a.backToContainers)
+		typography.Heading(d.Name, 3).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.Name)
 		ui.Dynamic(func() {
 			if d.InspectState.Get() == LoadLoaded && d.Inspect.Get().State != nil {
 				a.stateText(d.Inspect.Get().State.Status)
 			}
 		})
 		ui.Spacer()
-		ui.Show(func() bool { return d.InspectState.Get() == LoadLoading }, func() {
-			ui.Spinner().Style(s.Width(14), s.Height(14))
-		})
-		ui.Button("Refresh").OnClick(a.refreshDetail)
+		button.RefreshButton("Refresh", func() bool { return d.InspectState.Get() == LoadLoading }, a.refreshDetail)
 	})
-	ui.Text(func() string { return "Container " + shortID(d.ID.Get()) }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.ID)
-
-	ui.Show(func() bool { return d.InspectState.Get() == LoadLoaded }, func() {
-		a.detailActions()
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+		typography.Caption(func() string { return "Container " + shortID(d.ID.Get()) }).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.ID)
+		ui.Spacer()
+		ui.Show(func() bool { return d.InspectState.Get() == LoadLoaded }, a.detailActions)
 	})
 
 	ui.Show(func() bool { return d.InspectState.Get() == LoadError }, func() {
@@ -131,12 +132,17 @@ func (a *App) detailView() {
 			})
 		})
 	}, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(12)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill), s.Gap(10)).Children(func() {
+		body := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(12))
+		size := body.Size()
+		// Scroll short columns when a notice or the window leaves too little
+		// room. At normal heights let logs and command output fill the space.
+		scroll := s.When(func() bool { return size.Get().Height < 370 }, s.Overflow(s.Scroll))
+		body.Children(func() {
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill), s.Gap(10), scroll).Children(func() {
 				a.inspectSection()
 				a.logsSection()
 			})
-			ui.Column().Style(s.Width(320), s.NoShrink(true), s.Height(s.Fill), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Width(320), s.When(compactWindow(), s.Width(284)), s.NoShrink(true), s.Height(s.Fill), s.Gap(10), scroll).Children(func() {
 				a.statsSection()
 				a.execSection()
 			})
@@ -154,14 +160,14 @@ func (a *App) detailActions() {
 			return
 		}
 		running := d.Inspect.Get().State != nil && d.Inspect.Get().State.Running
-		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 			if running {
-				ui.Button(actionStop).Key("detail-stop").Style(s.Height(26), s.Padding(2, 10)).OnClick(func() { a.containerAction(d.ID.Get(), actionStop) })
-				ui.Button(actionRestart).Key("detail-restart").Style(s.Height(26), s.Padding(2, 10)).OnClick(func() { a.containerAction(d.ID.Get(), actionRestart) })
+				actionButton(false, actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
+				actionButton(false, actionRestart, "detail-restart", func() { a.containerAction(d.ID.Get(), actionRestart) })
 			} else {
-				ui.Button(actionStart).Key("detail-start").Style(s.Height(26), s.Padding(2, 10)).OnClick(func() { a.containerAction(d.ID.Get(), actionStart) })
+				actionButton(false, actionStart, "detail-start", func() { a.containerAction(d.ID.Get(), actionStart) })
 			}
-			ui.Button(actionRemove).Key("detail-remove").Style(s.Height(26), s.Padding(2, 10), s.TextColor(s.Palette.Danger)).OnClick(func() {
+			actionButton(false, actionRemove, "detail-remove", func() {
 				a.askRemoveContainer(d.ID.Get(), d.Name.Get())
 			})
 		})
@@ -181,10 +187,9 @@ func (a *App) inspectSection() {
 			return
 		}
 		ins := d.Inspect.Get()
-		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 14), s.Gap(6), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-		card.Children(func() {
-			ui.Text("Inspect").Style(s.FontSize(13), s.FontWeight(650), s.SingleLine(true))
-			ui.ScrollView().Style(s.MaxHeight(210), s.Width(s.Fill)).Children(func() {
+		layout.Panel(func() {
+			sectionHeading("Inspect", "clipboard-list")
+			ui.ScrollView().Style(s.MaxHeight(198), s.When(compactWindow(), s.MaxHeight(148)), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 					inspectRow("ID", insID(ins, d.ID.Peek()), true)
 					image := ins.Image
@@ -214,7 +219,7 @@ func (a *App) inspectSection() {
 					}
 				})
 			})
-		})
+		}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
 	})
 }
 
@@ -223,15 +228,14 @@ func (a *App) inspectSection() {
 func inspectRow(label, value string, mono bool) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
 		if label != "" {
-			ui.Text(label).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(92), s.NoShrink(true), s.SingleLine(true))
+			typography.Caption(label).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
 		} else {
 			ui.Box().Style(s.Width(92), s.NoShrink(true))
 		}
-		fontSize := 12.5
+		el := ui.Text(value).Style(s.FontSize(12.5), s.Grow(1), s.Basis(0))
 		if mono {
-			fontSize = 11.5
+			el.Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"))
 		}
-		el := ui.Text(value).Style(s.FontSize(fontSize), s.Grow(1), s.Basis(0))
 		el.Tooltip(value)
 	})
 }
@@ -267,19 +271,24 @@ func inspectStateLabel(st *container.State) string {
 func (a *App) logsSection() {
 	d := &a.detail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.Text("Logs").Style(s.FontSize(13), s.FontWeight(650), s.SingleLine(true))
-		ui.Show(func() bool { return d.LogsState.Get() == LoadLoading }, func() {
-			ui.Spinner().Style(s.Width(13), s.Height(13))
-		})
+		sectionHeading("Logs", "scroll-text")
 		ui.Spacer()
-		ui.Text("Lines").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-		ui.Select(d.LogsTail, logTailOptions).Key("logs-tail").Style(s.Width(84), s.Height(26)).Label("Log lines").OnChange(a.loadLogs)
-		ui.Show(func() bool { return d.LogsFollow.Get() }, func() {
-			ui.Button("Stop following").Key("logs-stop").Style(s.Height(26), s.Padding(2, 10)).OnClick(a.stopFollowing)
+		choice.Dropdown("Log lines", logTailOptions, d.LogsTail).Key("logs-tail").Style(s.Width(76), s.MinWidth(76), s.Height(28), s.Padding(2, 6)).OnChange(a.loadLogs)
+		ui.Show(compactWindow(), func() {
+			ui.Show(d.LogsFollow, func() {
+				button.IconButton("Stop following", "pause", a.stopFollowing).Style(s.Size(28))
+			}, func() {
+				button.IconButton("Follow", "play", a.startFollowing).Style(s.Size(28))
+			})
+			button.IconButton("Reload logs", "refresh-cw", a.loadLogs).Style(s.Size(28))
 		}, func() {
-			ui.Button("Follow").Key("logs-follow").Style(s.Height(26), s.Padding(2, 10)).OnClick(a.startFollowing)
+			ui.Show(d.LogsFollow, func() {
+				button.Soft("Stop following", a.stopFollowing).Key("logs-stop").Style(s.Height(28), s.Padding(2, 8))
+			}, func() {
+				button.Outline("Follow", a.startFollowing).Key("logs-follow").Style(s.Height(28), s.Padding(2, 8))
+			})
+			button.RefreshButton("Reload logs", func() bool { return d.LogsState.Get() == LoadLoading }, a.loadLogs).Key("logs-reload").Style(s.Height(28), s.Padding(2, 8))
 		})
-		ui.Button("Reload logs").Key("logs-reload").Style(s.Height(26), s.Padding(2, 10)).OnClick(a.loadLogs)
 	})
 
 	ui.Dynamic(func() {
@@ -288,11 +297,10 @@ func (a *App) logsSection() {
 			ui.Text("Waiting for the container details before loading logs…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
 		case LoadError:
-			card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(8), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-			card.Children(func() {
+			layout.Panel(func() {
 				ui.Text(d.LogsErr).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.MaxWidth(640), s.LineHeight(1.35))
-				ui.PrimaryButton("Retry logs").OnClick(a.loadLogs)
-			})
+				button.Solid("Retry logs", a.loadLogs)
+			}).Style(s.Width(s.Fill), s.Padding(12, 14))
 			return
 		case LoadLoading:
 			ui.Text("Loading logs…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
@@ -315,14 +323,16 @@ func (a *App) logsSection() {
 			lines[i] = logLine{num: base + i, text: line}
 		}
 		followEnd := d.LogsFollow.Get() && d.LogsState.Get() == LoadLoaded
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.Padding(8, 10), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+		// Docker supplies raw lines without levels. LogList would add INFO to
+		// each line and force follow mode even after Stop following.
+		layout.Panel(func() {
 			list := ui.List(lines, func(l logLine) int { return l.num }, func(l logLine, r ui.ListRow) {
-				ui.Text(l.text).Style(s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(l.text)
+				ui.Text(l.text).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(l.text)
 			})
 			if followEnd {
 				list.FollowEnd()
 			}
-			list.Style(s.Grow(1), s.Basis(0))
-		})
+			list.Style(s.Grow(1), s.Basis(0)).Label("Container logs")
+		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(70), s.Padding(8, 10))
 	})
 }

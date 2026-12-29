@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/data"
+	"github.com/ELY-Open-Source/CrychicUI/feedback"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
@@ -27,17 +31,11 @@ const stopTimeoutSeconds = 10
 
 // containersView draws the container list: search, table and per-row actions.
 func (a *App) containersView() {
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		ui.Text("Containers").Style(s.FontSize(20), s.FontWeight(s.Bold), s.SingleLine(true))
-		ui.Spacer()
-		ui.SearchField(a.containerFilter).Placeholder("Filter containers").Label("Filter containers").Style(s.Width(220))
-		ui.Show(func() bool { return a.containersState.Get() == LoadLoading }, func() {
-			ui.Spinner().Style(s.Width(14), s.Height(14))
-		})
-		ui.PrimaryButton("Run container").Key("run-container").OnClick(a.openCreateForm)
-		ui.Button("Refresh").OnClick(a.RefreshContainers)
+	listToolbar("Containers", a.containerFilter, a.containersState, a.RefreshContainers, func() {
+		button.Solid("Run container", a.openCreateForm).Key("run-container")
 	})
 
+	compact := compactWindow()
 	ui.Dynamic(func() {
 		switch a.containersState.Get() {
 		case LoadIdle:
@@ -47,7 +45,7 @@ func (a *App) containersView() {
 		case LoadError:
 			a.errorState("Could not load containers", a.containersErr.Get(), a.containersErrKind.Get() == docker.KindUnavailable, a.retry(pageContainers))
 		case LoadLoaded:
-			a.containerTable()
+			a.containerTable(compact.Get())
 		}
 	})
 }
@@ -78,47 +76,44 @@ func containerMatches(ct container.Summary, q string) bool {
 }
 
 // containerTable renders the loaded containers as a table.
-func (a *App) containerTable() {
+func (a *App) containerTable(compact bool) {
 	rows := a.filteredContainers()
 	label := plural(len(a.containers.Get()), "container", "containers")
 	if a.containerFilter.Get() != "" {
 		label = fmt.Sprintf("%d of %s", len(rows), plural(len(a.containers.Get()), "container", "containers"))
 	}
-	ui.Text(label).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	typography.Caption(label).Style(s.NoShrink(true))
 
 	if len(a.containers.Get()) == 0 {
-		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(6), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-		card.Children(func() {
-			ui.Text("No containers").Style(s.FontSize(14), s.FontWeight(600))
-			ui.Text("There are no containers on this Docker daemon. Create one with docker run, then press Refresh.").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-		})
+		feedback.EmptyState("box", "No containers", "Use Run container to create your first container.", "", nil)
 		return
 	}
 
 	if len(rows) == 0 {
-		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(8), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-		card.Children(func() {
-			ui.Text("No containers match the filter.").Style(s.FontSize(13))
-			ui.Button("Clear filter").Style(s.Height(24), s.Padding(2, 10)).OnClick(func() { a.containerFilter.Set("") })
-		})
+		feedback.EmptyState("search", "No containers match the filter.", "", "Clear filter", func() { a.containerFilter.Set("") })
 		return
 	}
 
-	cols := []ui.TableColumn{
-		{Title: "Name", MinWidth: 90},
-		{Title: "Image", MinWidth: 90},
-		{Title: "State", Width: 74},
-		{Title: "Status", Width: 132},
-		{Title: "Ports", Width: 118},
-		{Title: "Actions", Width: 212, Fixed: true},
+	statusWidth, portsWidth, actionsWidth := float32(120), float32(122), float32(222)
+	if compact {
+		statusWidth, portsWidth, actionsWidth = 84, 82, 114
 	}
-	ui.Table(rows, func(ct container.Summary) string { return ct.ID }, cols, func(ct container.Summary, col int) {
+	cols := []ui.TableColumn{
+		{Title: "Name", MinWidth: 82},
+		{Title: "Image", MinWidth: 82},
+		{Title: "State", Width: 88},
+		{Title: "Status", Width: statusWidth},
+		{Title: "Ports", Width: portsWidth},
+		{Title: "Actions", Width: actionsWidth, Fixed: true},
+	}
+	data.DataTable("Containers", rows, func(ct container.Summary) string { return ct.ID }, cols, func(ct container.Summary, col int) {
 		switch col {
 		case 0:
 			name := displayContainerName(ct)
-			ui.Button(name).Key("open:"+ct.ID).Style(s.Height(24), s.Padding(1, 5), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.FontWeight(600)).
-				Label("Open " + name).Tooltip("Open " + name + ": details and logs").
-				OnClick(func() { a.openContainer(ct.ID, name) })
+			button.Ghost(name, func() { a.openContainer(ct.ID, name) }).
+				Key("open:"+ct.ID).Label("Open "+name).
+				Style(s.Height(24), s.Padding(1, 3), s.NoShrink(false), s.FontWeight(600), s.TextColor(s.Palette.Accent), s.MaxWidth(s.Fill), s.Overflow(s.ClipX)).
+				Tooltip("Open " + name + ": details and logs")
 		case 1:
 			ui.Text(ct.Image).Style(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ct.Image)
 		case 2:
@@ -132,15 +127,15 @@ func (a *App) containerTable() {
 				el.Tooltip(ports)
 			}
 		case 5:
-			a.containerActionsCell(ct)
+			a.containerActionsCell(ct, compact)
 		}
-	}).Style(s.Grow(1))
+	}, data.DataTableOptions[string]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 }
 
 // containerActionsCell builds the per-row action buttons. Only actions that
 // apply to the container's state are offered. The cell is reactive so the
 // in-flight indicator appears and clears as pending changes.
-func (a *App) containerActionsCell(ct container.Summary) {
+func (a *App) containerActionsCell(ct container.Summary, compact bool) {
 	ui.Dynamic(func() {
 		if pending := a.pending.Get()[ct.ID]; pending != "" {
 			ui.Text(pending+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -150,28 +145,38 @@ func (a *App) containerActionsCell(ct container.Summary) {
 		id := ct.ID
 		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 			if running {
-				a.smallActionButton(actionStop, "stop:"+id, false, func() { a.containerAction(id, actionStop) })
-				a.smallActionButton(actionRestart, "restart:"+id, false, func() { a.containerAction(id, actionRestart) })
+				actionButton(compact, actionStop, "stop:"+id, func() { a.containerAction(id, actionStop) })
+				actionButton(compact, actionRestart, "restart:"+id, func() { a.containerAction(id, actionRestart) })
 			} else {
-				a.smallActionButton(actionStart, "start:"+id, false, func() { a.containerAction(id, actionStart) })
+				actionButton(compact, actionStart, "start:"+id, func() { a.containerAction(id, actionStart) })
 			}
 			name := displayContainerName(ct)
-			a.smallActionButton(actionRemove, "remove:"+id, true, func() { a.askRemoveContainer(id, name) })
+			actionButton(compact, actionRemove, "remove:"+id, func() { a.askRemoveContainer(id, name) })
 		})
 	})
 }
 
-// smallActionButton is a compact button for row actions. Danger colors the
-// label for destructive actions.
-func (a *App) smallActionButton(label, key string, danger bool, run func()) ui.Element {
-	btn := ui.Button(label).Key(key).Style(s.Height(24), s.Padding(1, 6), s.FontSize(11.5))
-	if danger {
+// Keep the common actions one click away, with the same icons in detail.
+func actionButton(compact bool, label, key string, run func()) {
+	glyph := "play"
+	switch label {
+	case actionStop:
+		glyph = "square"
+	case actionRestart:
+		glyph = "rotate-cw"
+	case actionRemove:
+		glyph = "trash-2"
+	}
+	var btn ui.Element
+	if compact {
+		btn = button.IconButton(label, glyph, run).Style(s.Size(26, 25))
+	} else {
+		btn = button.IconLabel(label, glyph, run).Style(s.Height(25), s.Gap(3), s.Padding(1, 4), s.FontSize(11.5))
+	}
+	btn.Key(key).Style(s.BorderWidth(0), s.Background(s.Transparent))
+	if label == actionRemove {
 		btn.Style(s.TextColor(s.Palette.Danger))
 	}
-	if run != nil {
-		btn.OnClick(run)
-	}
-	return btn
 }
 
 // containerByID returns the container with the given ID from the loaded list.

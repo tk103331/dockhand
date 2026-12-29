@@ -5,6 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -109,30 +112,24 @@ func (a *App) runExec() {
 // code and the monospace output of the last run.
 func (a *App) execSection() {
 	d := &a.detail
-	card := ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 14), s.Gap(8), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-	card.Children(func() {
-		ui.Text("Exec").Style(s.FontSize(13), s.FontWeight(650), s.SingleLine(true))
+	layout.Panel(func() {
+		sectionHeading("Exec", "terminal")
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			input := ui.TextInput(d.exec.Cmd).
 				Placeholder("e.g. ls -la /app").
 				OnSubmit(a.runExec).
 				Key("exec-cmd").
 				Label("Command").
-				Style(s.Grow(1), s.Basis(0))
+				Style(s.Grow(1), s.Basis(0), s.Font("monospace"), s.Padding(7, 10))
 			input.Disabled(d.exec.Running)
-			run := ui.PrimaryButton("Run").Key("exec-run")
-			run.Disabled(d.exec.Running)
-			run.OnClick(a.runExec)
+			button.LoadingButton("Run", d.exec.Running, a.runExec).Key("exec-run").Disabled(d.exec.Running)
 		})
 		ui.Dynamic(func() {
 			if d.exec.Err.Get() != "" {
 				ui.Text(d.exec.Err.Get()).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 			}
 			if d.exec.Running.Get() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Spinner().Style(s.Width(12), s.Height(12))
-					ui.Text("Running…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				})
+				typography.Caption("Running…")
 			}
 			if d.exec.HasResult.Get() {
 				color := s.Palette.Success
@@ -152,5 +149,5 @@ func (a *App) execSection() {
 				})
 			}
 		})
-	})
+	}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(134), s.Padding(10, 12))
 }

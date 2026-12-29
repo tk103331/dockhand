@@ -3,6 +3,10 @@ package app
 import (
 	"context"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/data"
+	"github.com/ELY-Open-Source/CrychicUI/display"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -215,17 +219,17 @@ func actorLabel(ev docker.Event) string {
 // eventsView draws the daemon event stream, newest first.
 func (a *App) eventsView() {
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		ui.Text("Events").Style(s.FontSize(20), s.FontWeight(s.Bold), s.SingleLine(true))
+		typography.Heading("Events", 3).Style(s.SingleLine(true))
 		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
-			ui.Spinner().Style(s.Width(14), s.Height(14))
+			display.StatusBadge("Live", true).Style(s.AlignSelf(s.Center))
 		})
 		ui.Spacer()
 		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
-			ui.Button("Pause").Key("events-toggle").OnClick(a.toggleEvents)
+			button.IconLabel("Pause", "pause", a.toggleEvents).Key("events-toggle")
 		}, func() {
-			ui.Button("Resume").Key("events-toggle").OnClick(a.toggleEvents)
+			button.IconLabel("Resume", "play", a.toggleEvents).Key("events-toggle")
 		})
-		ui.Button("Clear").Key("events-clear").OnClick(a.clearEvents)
+		button.IconLabel("Clear", "list-x", a.clearEvents).Key("events-clear")
 	})
 
 	ui.Dynamic(func() {
@@ -251,7 +255,7 @@ func (a *App) eventsView() {
 		if a.eventsPaused.Get() {
 			label += " · paused"
 		}
-		ui.Text(label).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		typography.Caption(label).Style(s.NoShrink(true))
 
 		if len(a.events.Get()) == 0 {
 			text := "Waiting for events…"
@@ -269,7 +273,7 @@ func (a *App) eventsView() {
 			{Title: "Action", MinWidth: 120},
 			{Title: "Actor", MinWidth: 140},
 		}
-		ui.Table(rows, func(e eventEntry) int { return e.num }, cols, func(e eventEntry, col int) {
+		data.DataTable("Events", rows, func(e eventEntry) int { return e.num }, cols, func(e eventEntry, col int) {
 			ev := e.ev
 			switch col {
 			case 0:
@@ -285,6 +289,6 @@ func (a *App) eventsView() {
 					el.Tooltip(actor + "\n" + ev.ActorID)
 				}
 			}
-		}).Style(s.Grow(1))
+		}, data.DataTableOptions[int]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 	})
 }

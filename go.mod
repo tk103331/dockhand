@@ -3,6 +3,7 @@ module dockhand
 go 1.27.3
 
 require (
+	github.com/ELY-Open-Source/CrychicUI v1.1.1
 	github.com/containerd/errdefs v1.0.0
 	github.com/egoist/mygo v1.0.0-beta.15
 	github.com/moby/moby/api v1.57.1
@@ -35,6 +36,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.35.0 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/image v0.46.0 // indirect
+	golang.org/x/net v0.59.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 )

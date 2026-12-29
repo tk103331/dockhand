@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/feedback"
+	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -169,38 +172,34 @@ func formatPullProgress(p docker.PullProgress) string {
 // finished, its progress bar and last status lines.
 func (a *App) pullBar() {
 	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+		// TextField forwards edits but does not expose Enter submission.
 		input := ui.TextInput(a.pullRef).
 			Placeholder("Image to pull, e.g. alpine:latest").
 			OnSubmit(a.pullImage).
 			Key("pull-ref").
 			Label("Image reference").
-			Style(style.Grow(1), style.Basis(0), style.MaxWidth(360))
+			Style(style.Grow(1), style.Basis(0), style.MaxWidth(400), style.Padding(7, 12))
 		input.Disabled(a.pullRunning)
-		pull := ui.PrimaryButton("Pull").Key("pull-btn")
-		pull.Disabled(a.pullRunning)
-		pull.OnClick(a.pullImage)
-		ui.Show(a.pullRunning, func() {
-			ui.Spinner().Style(style.Width(14), style.Height(14))
-		})
+		button.LoadingButton("Pull", a.pullRunning, a.pullImage).Key("pull-btn").Disabled(a.pullRunning)
 	})
 
-	ui.Dynamic(func() {
-		status := a.pullStatus.Get()
-		if !a.pullRunning.Get() && a.pullErr.Get() == "" && len(status) == 0 {
-			return
-		}
-		card := ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(4), style.Radius(8), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border))
-		card.Children(func() {
+	ui.Show(func() bool { return a.pullRunning.Get() || a.pullErr.Get() != "" || len(a.pullStatus.Get()) > 0 }, func() {
+		layout.Panel(func() {
 			ui.Show(a.pullRunning, func() {
 				ui.Text(func() string { return "Pulling " + a.pullActiveRef.Get() }).Style(style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…")).Tooltip(a.pullActiveRef)
-				ui.ProgressBar(a.pullProgress).Label("Pull progress")
+				// Show only the busy indicator until Docker reports a total.
+				ui.Show(func() bool { return a.pullProgress.Get() >= 0 }, func() {
+					feedback.ProgressBar("Pull progress", a.pullProgress)
+				})
 			})
-			for _, line := range status {
-				ui.Text(line).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(line)
-			}
+			ui.Dynamic(func() {
+				for _, line := range a.pullStatus.Get() {
+					ui.Text(line).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(line)
+				}
+			})
 			ui.Show(func() bool { return a.pullErr.Get() != "" }, func() {
 				ui.Text(a.pullErr).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
 			})
-		})
+		}).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(4))
 	})
 }

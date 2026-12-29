@@ -6,6 +6,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
@@ -157,10 +159,9 @@ func (a *App) tickStats() {
 // I/O and a small CPU history sparkline.
 func (a *App) statsSection() {
 	st := &a.detail.stats
-	card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 14), s.Gap(6), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-	card.Children(func() {
+	layout.Panel(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("Stats").Style(s.FontSize(13), s.FontWeight(650), s.SingleLine(true))
+			sectionHeading("Stats", "activity")
 			ui.Show(func() bool { return st.State.Get() == LoadLoading }, func() {
 				ui.Spinner().Style(s.Width(12), s.Height(12))
 			})
@@ -169,7 +170,7 @@ func (a *App) statsSection() {
 			if interval <= 0 {
 				interval = defaultStatsInterval
 			}
-			ui.Text("every "+intervalLabel(interval)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			typography.Caption("every " + intervalLabel(interval)).Style(s.SingleLine(true))
 		})
 
 		ui.Dynamic(func() {
@@ -192,7 +193,14 @@ func (a *App) statsSection() {
 			}
 
 			sm := st.Sample.Get()
-			statRow("CPU", fmt.Sprintf("%.2f%%", sm.CPUPercent))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				typography.Caption("CPU")
+				ui.Spacer()
+				ui.Textf("%.2f%%", sm.CPUPercent).Style(s.FontSize(18), s.FontWeight(600), s.FontFeatures("tnum"))
+			})
+			if len(st.Points.Get()) >= 2 {
+				cpuChart(st.Points.Get())
+			}
 			statRow("Memory", formatBytes(int64(sm.MemoryUsage))+" / "+formatBytes(int64(sm.MemoryLimit)))
 			if sm.MemoryLimit > 0 {
 				limit := float64(sm.MemoryLimit)
@@ -204,18 +212,15 @@ func (a *App) statsSection() {
 			statRow("Network", "rx "+formatBytes(int64(sm.NetworkRx))+" · tx "+formatBytes(int64(sm.NetworkTx)))
 			statRow("PIDs", fmt.Sprintf("%d", sm.PIDs))
 			statRow("Block I/O", "read "+formatBytes(int64(sm.BlockRead))+" · write "+formatBytes(int64(sm.BlockWrite)))
-			if len(st.Points.Get()) >= 2 {
-				cpuChart(st.Points.Get())
-			}
 		})
-	})
+	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
 }
 
 // statRow is one label/value line of the stats card.
 func statRow(label, value string) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(label).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Width(62), s.NoShrink(true), s.SingleLine(true))
-		ui.Text(value).Style(s.FontSize(11.5), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(value)
+		typography.Caption(label).Style(s.Width(62), s.NoShrink(true), s.SingleLine(true))
+		ui.Text(value).Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextAlign(s.End), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(value)
 	})
 }
 
@@ -241,8 +246,8 @@ func cpuChart(points []float64) {
 	// Copy the samples: the Draw callback may run on later frames, after the
 	// view has appended new ones.
 	pts := append([]float64(nil), points...)
-	max := cpuAxisMax(pts)
-	y := chart.NewLinear(0, max)
+	ceiling := cpuAxisMax(pts)
+	y := chart.NewLinear(0, ceiling)
 	xs := make([]float32, len(pts))
 	ys := make([]float32, len(pts))
 	for i, v := range pts {
@@ -252,21 +257,50 @@ func cpuChart(points []float64) {
 		if v < 0 {
 			v = 0
 		}
-		if v > max {
-			v = max
+		if v > ceiling {
+			v = ceiling
 		}
 		ys[i] = y.At(v)
 	}
-	ui.Text("CPU history").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+	// Sparkline auto-scales to the sample extent. Keep the labeled zero
+	// baseline and multicore scale, and show the exact sample under the pointer.
+	hot := ui.NewSignal(-1)
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+		typography.Caption("CPU history")
+		ui.Spacer()
+		ui.Text(func() string {
+			if i := hot.Get(); i >= 0 {
+				return fmt.Sprintf("%d / %d · %.2f%%", i+1, len(pts), pts[i])
+			}
+			return ""
+		}).Style(s.FontSize(11), s.FontFeatures("tnum"))
+	})
 	chart.Plot(chart.Axes{
-		Left: []chart.Tick{{At: 0, Label: "0%"}, {At: 1, Label: fmt.Sprintf("%.0f%%", max)}},
+		Left: []chart.Tick{{At: 0, Label: "0%"}, {At: 1, Label: fmt.Sprintf("%.0f%%", ceiling)}},
 		Label: func(_ chart.Side, tick chart.Tick) {
 			ui.Text(tick.Label).Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 		},
 	}, func(area ui.Element) {
+		size := area.Size()
+		area.Role(ui.RoleImage).Label("CPU samples").OnPointerMove(func(x, _ float32) {
+			if w := size.Peek().Width; w > 0 {
+				hot.Set(int(math.Round(float64(min(max(x/w, 0), 1)) * float64(len(pts)-1))))
+			}
+		}).OnHover(func(in bool) {
+			if !in {
+				hot.Set(-1)
+			}
+		})
+		ui.Effect(func() { hot.Get(); area.Repaint() })
 		area.Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Line(r.X, chart.Y(r, 0), r.X+r.W, chart.Y(r, 0), 1, s.Palette.Border)
-			p.StrokePath(chart.Line(r, xs, ys, chart.CurveLinear), 1.5, s.Palette.Accent)
+			p.StrokePath(chart.Line(r, xs, ys, chart.CurveLinear), 2, s.Palette.Accent)
+			if i := hot.Peek(); i >= 0 {
+				x, y := chart.X(r, xs[i]), chart.Y(r, ys[i])
+				p.Line(x, r.Y, x, r.Y+r.H, 1, s.Palette.TextMuted)
+				p.FillPath(new(ui.Path).Circle(x, y, 5), s.Palette.Surface)
+				p.FillPath(new(ui.Path).Circle(x, y, 3), s.Palette.Accent)
+			}
 		})
 	}).Style(s.Height(42), s.Gap(4)).Label("CPU history")
 }

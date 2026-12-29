@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/data"
+	"github.com/ELY-Open-Source/CrychicUI/feedback"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/image"
@@ -67,19 +71,12 @@ func (a *App) filteredImageRows() []imageRow {
 
 // imagesView draws the image list with its filter, prune and remove actions.
 func (a *App) imagesView() {
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		ui.Text("Images").Style(s.FontSize(20), s.FontWeight(s.Bold), s.SingleLine(true))
-		ui.Spacer()
-		ui.SearchField(a.imageFilter).Placeholder("Filter images").Label("Filter images").Style(s.Width(220))
-		ui.Show(func() bool { return a.imagesState.Get() == LoadLoading || a.pruning.Get() }, func() {
-			ui.Spinner().Style(s.Width(14), s.Height(14))
-		})
-		prune := ui.Button("Prune").OnClick(a.askPruneImages)
-		prune.Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded })
-		ui.Button("Refresh").OnClick(a.RefreshImages)
+	listToolbar("Images", a.imageFilter, a.imagesState, a.RefreshImages, func() {
+		button.LoadingButton("Prune", a.pruning, a.askPruneImages).Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded })
 	})
 	a.pullBar()
 
+	compact := compactWindow()
 	ui.Dynamic(func() {
 		switch a.imagesState.Get() {
 		case LoadIdle:
@@ -89,48 +86,44 @@ func (a *App) imagesView() {
 		case LoadError:
 			a.errorState("Could not load images", a.imagesErr.Get(), a.imagesErrKind.Get() == docker.KindUnavailable, a.retry(pageImages))
 		case LoadLoaded:
-			a.imageTable()
+			a.imageTable(compact.Get())
 		}
 	})
 }
 
 // imageTable renders the loaded images as a table.
-func (a *App) imageTable() {
+func (a *App) imageTable(compact bool) {
 	total := len(imageRowsOf(a.images.Get()))
 	rows := a.filteredImageRows()
 	label := plural(len(rows), "image", "images")
 	if a.imageFilter.Get() != "" && total > 0 {
 		label = fmt.Sprintf("%d of %s", len(rows), plural(total, "image", "images"))
 	}
-	ui.Text(label).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	typography.Caption(label).Style(s.NoShrink(true))
 
 	if total == 0 {
-		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(6), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-		card.Children(func() {
-			ui.Text("No images").Style(s.FontSize(14), s.FontWeight(600))
-			ui.Text("There are no images on this Docker daemon. Pull one with docker pull, then press Refresh.").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-		})
+		feedback.EmptyState("layers", "No images", "Enter an image reference above and choose Pull.", "", nil)
 		return
 	}
 
 	if len(rows) == 0 {
-		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(8), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-		card.Children(func() {
-			ui.Text("No images match the filter.").Style(s.FontSize(13))
-			ui.Button("Clear filter").Style(s.Height(24), s.Padding(2, 10)).OnClick(func() { a.imageFilter.Set("") })
-		})
+		feedback.EmptyState("search", "No images match the filter.", "", "Clear filter", func() { a.imageFilter.Set("") })
 		return
 	}
 
+	tagWidth, createdWidth, actionsWidth := float32(110), float32(172), float32(96)
+	if compact {
+		tagWidth, createdWidth, actionsWidth = 74, 98, 72
+	}
 	cols := []ui.TableColumn{
 		{Title: "Repository", MinWidth: 110},
-		{Title: "Tag", Width: 110},
+		{Title: "Tag", Width: tagWidth},
 		{Title: "ID", Width: 104},
 		{Title: "Size", Width: 86, Align: s.End},
-		{Title: "Created", Width: 172},
-		{Title: "Actions", Width: 96, Fixed: true},
+		{Title: "Created", Width: createdWidth},
+		{Title: "Actions", Width: actionsWidth, Fixed: true},
 	}
-	ui.Table(rows, func(r imageRow) string { return r.ref }, cols, func(r imageRow, col int) {
+	data.DataTable("Images", rows, func(r imageRow) string { return r.ref }, cols, func(r imageRow, col int) {
 		switch col {
 		case 0:
 			ui.Text(r.repo).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true), s.Ellipsis("…")).Tooltip(r.repo)
@@ -142,7 +135,8 @@ func (a *App) imageTable() {
 		case 3:
 			ui.Text(formatBytes(r.img.Size)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 4:
-			ui.Text(formatUnix(r.img.Created)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			created := formatUnix(r.img.Created)
+			ui.Text(created).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(created)
 		case 5:
 			ui.Dynamic(func() {
 				if pending := a.pendingImg.Get()[r.ref]; pending != "" {
@@ -150,10 +144,10 @@ func (a *App) imageTable() {
 					return
 				}
 				ref := r.ref
-				a.smallActionButton(actionRemove, "img-remove:"+ref, true, func() { a.askRemoveImage(ref) })
+				actionButton(compact, actionRemove, "img-remove:"+ref, func() { a.askRemoveImage(ref) })
 			})
 		}
-	}).Style(s.Grow(1))
+	}, data.DataTableOptions[string]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 }
 
 // askRemoveImage opens a confirmation before removing an image.

@@ -7,6 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/choice"
+	"github.com/ELY-Open-Source/CrychicUI/input"
+	"github.com/ELY-Open-Source/CrychicUI/overlay"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -214,71 +219,56 @@ func (a *App) createContainer() {
 // createDialog draws the Run container modal while create.Open is true.
 func (a *App) createDialog() {
 	f := &a.create
-	ui.Dialog(f.Open, func(panel ui.Element) {
-		panel.Style(style.Width(440))
-		ui.Column().Style(style.Gap(8)).Children(func() {
-			ui.Text("Run container").Style(style.FontSize(16), style.FontWeight(650), style.SingleLine(true))
-
-			createField("Image", func() {
-				ui.TextInput(f.Image).
-					Placeholder("e.g. alpine:latest").Key("create-image").
-					Label("Image").AutoFocus().Style(style.Width(style.Fill)).Disabled(f.Running)
-			})
-			createField("Name (optional)", func() {
-				ui.TextInput(f.Name).
-					Placeholder("Leave empty for a generated name").Key("create-name").
-					Label("Name (optional)").Style(style.Width(style.Fill)).Disabled(f.Running)
-			})
-			createField("Command", func() {
-				ui.TextInput(f.Command).
-					Placeholder("Arguments passed to the image entrypoint").Key("create-command").
-					Label("Command").Style(style.Width(style.Fill)).Disabled(f.Running)
-			})
-			createField("Environment variables", func() {
-				ui.TextArea(f.Env).
-					Placeholder("KEY=value, one per line").Key("create-env").
-					Label("Environment variables").Style(style.Height(56), style.Width(style.Fill)).Disabled(f.Running)
-			})
-			createField("Port mappings", func() {
-				ui.TextArea(f.Ports).
-					Placeholder("host:container, one per line (e.g. 8080:80)").Key("create-ports").
-					Label("Port mappings").Style(style.Height(56), style.Width(style.Fill)).Disabled(f.Running)
-			})
-			ui.Checkbox(f.AutoStart, "Auto-start").Key("create-autostart").Disabled(f.Running)
-
-			ui.Show(func() bool { return f.Err.Get() != "" }, func() {
-				ui.Text(f.Err).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
-			})
-			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Show(f.Running, func() {
-					ui.Spinner().Style(style.Width(13), style.Height(13))
-					ui.Text("Creating…").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+	size := ui.Current().Size()
+	overlay.Modal("Run container", f.Open, overlay.ModalOptions{OnClose: func() {
+		// Refuse Escape, backdrop and close-button dismissal during creation.
+		if f.Running.Get() {
+			f.Open.Set(true)
+			return
+		}
+		a.closeCreateForm()
+	}}, func() {
+		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(func() float32 { return size.Get().Height - 180 })).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(3)).Children(func() {
+				// TextField's outer column cannot request focus for the inner editor.
+				createField("Image", func() {
+					ui.TextInput(f.Image).Placeholder("e.g. alpine:latest").Key("create-image").
+						Label("Image").AutoFocus().Disabled(f.Running).
+						Style(style.Width(style.Fill), style.Background(style.Palette.Background), style.Padding(8, 12))
 				})
-				cancel := ui.Button("Cancel").Key("create-cancel")
-				cancel.Disabled(f.Running)
-				cancel.OnClick(a.closeCreateForm)
-				create := ui.PrimaryButton("Create container").Key("create-submit")
-				create.Disabled(f.Running)
-				create.OnClick(a.createContainer)
+				input.TextField("Name (optional)", f.Name, input.TextFieldOptions{Placeholder: "Leave empty for a generated name"}).
+					Key("create-name").Disabled(f.Running)
+				input.TextField("Command", f.Command, input.TextFieldOptions{Placeholder: "Arguments passed to the image entrypoint"}).
+					Key("create-command").Disabled(f.Running)
+				// Keep Docker's multiline KEY=value and host:container/proto syntax.
+				multiline := style.Of(style.Height(56), style.MinHeight(56), style.Background(style.Palette.Background), style.Width(style.Fill))
+				createField("Environment variables", func() {
+					ui.TextArea(f.Env).Placeholder("KEY=value, one per line").Key("create-env").
+						Label("Environment variables").Style(multiline).Disabled(f.Running)
+				})
+				createField("Port mappings", func() {
+					ui.TextArea(f.Ports).Placeholder("host:container, one per line (e.g. 8080:80)").Key("create-ports").
+						Label("Port mappings").Style(multiline).Disabled(f.Running)
+				})
+				choice.Toggle("Auto-start", f.AutoStart).Key("create-autostart").Disabled(f.Running)
 			})
 		})
-	})
-	// Escape or a click outside must not dismiss the form while a create is
-	// in flight: the result needs somewhere to land and a reopened form would
-	// permit an overlapping create. Refuse the dismissal by setting the open
-	// signal back, which the dialog honors.
-	ui.Watch(func() bool { return f.Running.Get() && !f.Open.Get() }, func(dismissed, _ bool) {
-		if dismissed {
-			f.Open.Set(true)
-		}
+		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(48)).Children(func() {
+				ui.Text(f.Err).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
+			})
+		})
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Show(f.Running, func() { typography.Caption("Creating…") })
+			button.Ghost("Cancel", a.closeCreateForm).Key("create-cancel").Disabled(f.Running)
+			button.LoadingButton("Create container", f.Running, a.createContainer).Key("create-submit").Disabled(f.Running)
+		})
 	})
 }
 
-// createField is one labeled field of the Run container form: the caption is
-// the visible label and the control carries the same accessible name.
 func createField(label string, build func()) {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
-		ui.Text(label+":").Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+	ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+		ui.Text(label).Style(style.FontWeight(500), style.SingleLine(true))
 		build()
 	})
 }

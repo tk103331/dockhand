@@ -1,6 +1,9 @@
 package app
 
 import (
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/icon"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -13,26 +16,34 @@ import (
 // the "Cancel" behavior.
 func (a *App) confirmDialog() {
 	ui.DialogFor(a.confirm, func(cf *Confirm, panel ui.Element) {
-		panel.Style(s.Width(420))
-		ui.Column().Style(s.Gap(8)).Children(func() {
-			ui.Text(cf.Title).Style(s.FontSize(15), s.FontWeight(600), s.SingleLine(true))
-			ui.Text(cf.Body).Style(s.FontSize(12.5), s.LineHeight(1.35))
-			ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-				for i, label := range cf.Buttons {
-					last := i == len(cf.Buttons)-1
-					btn := ui.Button(label)
-					if last && cf.Destructive {
-						btn.Style(s.TextColor(s.Palette.Danger))
+		// CrychicUI ConfirmDialog always uses a primary button. Keep the
+		// typed dialog so the destructive action and its target stay together.
+		panel.Label(cf.Title).Style(s.Width(420), s.Padding(20), s.Gap(12))
+		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			if cf.Destructive {
+				ui.Icon(icon.Must("triangle-alert")).Style(s.Size(18, 18), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+			}
+			typography.Heading(cf.Title, 4).Style(s.Grow(1), s.Basis(0))
+		})
+		typography.Subtitle(cf.Body).Style(s.Width(s.Fill), s.LineHeight(1.35))
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
+			for i, label := range cf.Buttons {
+				last := i == len(cf.Buttons)-1
+				handle := func() {
+					a.confirm.Set(nil)
+					if last && cf.OnConfirm != nil {
+						cf.OnConfirm()
 					}
-					btn.OnClick(func() {
-						onConfirm := cf.OnConfirm
-						a.confirm.Set(nil)
-						if last && onConfirm != nil {
-							onConfirm()
-						}
-					})
 				}
-			})
+				switch {
+				case !last:
+					button.Ghost(label, handle)
+				case cf.Destructive:
+					button.Destructive(label, handle)
+				default:
+					button.Solid(label, handle)
+				}
+			}
 		})
 	})
 }

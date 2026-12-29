@@ -4,6 +4,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/choice"
+	"github.com/ELY-Open-Source/CrychicUI/display"
+	"github.com/ELY-Open-Source/CrychicUI/icon"
+	"github.com/ELY-Open-Source/CrychicUI/input"
+	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
@@ -52,15 +59,17 @@ func (a *App) mainPane() {
 	})
 }
 
-// sidebar lists the views and shows their counts once loaded.
+// SidebarItem accepts live count badges and Sidebar reports selection
+// changes so navigate can clean up streams when switching pages.
 func (a *App) sidebar() {
-	side := ui.Column().Style(style.Width(172), style.NoShrink(true), style.Height(style.Fill), style.Padding(10, 8), style.Gap(8), style.Background(style.Palette.Surface))
+	side := ui.Column().Style(style.Width(180), style.NoShrink(true), style.Height(style.Fill), style.Padding(10, 8), style.Gap(8), style.Background(style.Palette.Surface))
 	side.Children(func() {
 		ui.Row().Style(style.Padding(2, 8, 2, 8), style.Align(style.Center), style.Gap(7)).Children(func() {
-			ui.Text("Dockhand").Style(style.FontSize(14), style.FontWeight(700), style.SingleLine(true))
+			ui.Icon(icon.Must("anchor")).Style(style.Size(20, 20), style.TextColor(style.Palette.Accent))
+			typography.Heading("Dockhand", 4).Style(style.SingleLine(true))
 			ui.Spacer()
 			if a.version != "" {
-				ui.Text("v"+a.version).Style(style.FontSize(11), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				typography.Caption("v" + a.version).Style(style.SingleLine(true))
 			}
 		})
 		// The detail page keeps its own selection value ("detail"), which no
@@ -68,35 +77,19 @@ func (a *App) sidebar() {
 		// OnChange (a click on an already-selected item is otherwise a no-op).
 		sb := ui.Sidebar(a.sidebarSel, func() {
 			ui.SidebarSection("Docker", nil, func() {
-				ui.SidebarItem(string(pageContainers), nil, "Containers").Children(func() {
-					ui.Dynamic(func() {
-						if a.containersState.Get() == LoadLoaded && len(a.containers.Get()) > 0 {
-							ui.Badge(strconv.Itoa(len(a.containers.Get())))
-						}
-					})
+				ui.SidebarItem(string(pageContainers), icon.Must("box"), "Containers").Children(func() {
+					a.sidebarCount(a.containersState, func() int { return len(a.containers.Get()) })
 				})
-				ui.SidebarItem(string(pageImages), nil, "Images").Children(func() {
-					ui.Dynamic(func() {
-						if a.imagesState.Get() == LoadLoaded && len(a.images.Get()) > 0 {
-							ui.Badge(strconv.Itoa(len(imageRowsOf(a.images.Get()))))
-						}
-					})
+				ui.SidebarItem(string(pageImages), icon.Must("layers"), "Images").Children(func() {
+					a.sidebarCount(a.imagesState, func() int { return len(imageRowsOf(a.images.Get())) })
 				})
-				ui.SidebarItem(string(pageVolumes), nil, "Volumes").Children(func() {
-					ui.Dynamic(func() {
-						if a.volumesState.Get() == LoadLoaded && len(a.volumes.Get()) > 0 {
-							ui.Badge(strconv.Itoa(len(a.volumes.Get())))
-						}
-					})
+				ui.SidebarItem(string(pageVolumes), icon.Must("database"), "Volumes").Children(func() {
+					a.sidebarCount(a.volumesState, func() int { return len(a.volumes.Get()) })
 				})
-				ui.SidebarItem(string(pageNetworks), nil, "Networks").Children(func() {
-					ui.Dynamic(func() {
-						if a.networksState.Get() == LoadLoaded && len(a.networks.Get()) > 0 {
-							ui.Badge(strconv.Itoa(len(a.networks.Get())))
-						}
-					})
+				ui.SidebarItem(string(pageNetworks), icon.Must("network"), "Networks").Children(func() {
+					a.sidebarCount(a.networksState, func() int { return len(a.networks.Get()) })
 				})
-				ui.SidebarItem(string(pageEvents), nil, "Events")
+				ui.SidebarItem(string(pageEvents), icon.Must("activity"), "Events")
 			})
 		}).Style(style.Grow(1)).Label("Views")
 		sb.OnChange(func() {
@@ -105,25 +98,33 @@ func (a *App) sidebar() {
 	})
 }
 
+// sidebarCount shows a badge with the list's size once it has loaded and is
+// non-empty.
+func (a *App) sidebarCount(state *ui.Signal[LoadState], count func() int) {
+	// Avoid replaying Badge's entrance animation on unchanged refreshes.
+	ui.DynamicOn(func() int {
+		if state.Get() != LoadLoaded {
+			return 0
+		}
+		return count()
+	}, func(n int) {
+		if n > 0 {
+			display.Badge(strconv.Itoa(n), display.BadgeOptions{Variant: display.BadgeNeutral})
+		}
+	})
+}
+
 // statusBar shows the daemon connection state, its Docker and API version,
 // the endpoint and the app version.
 func (a *App) statusBar() {
-	bar := ui.Row().Style(style.Height(26), style.NoShrink(true), style.Padding(0, 10), style.Gap(8), style.Align(style.Center), style.Background(style.Palette.Surface), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0))
+	bar := ui.Row().Style(style.Height(36), style.NoShrink(true), style.Padding(0, 10), style.Gap(8), style.Align(style.Center), style.Background(style.Palette.Surface), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0))
 	bar.Children(func() {
 		ui.Dynamic(func() {
-			color := style.Palette.TextMuted
-			label := "Connecting…"
 			switch a.daemonState.Get() {
-			case DaemonConnected:
-				color = style.Palette.Success
-				label = "Connected"
 			case DaemonUnreachable:
-				color = style.Palette.Danger
-				label = "Daemon unreachable"
-			}
-			ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(color), style.NoShrink(true))
-			ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(color), style.SingleLine(true))
-			if a.daemonState.Get() == DaemonConnected {
+				display.Badge("Daemon unreachable", display.BadgeOptions{Variant: display.BadgeDanger}).Style(style.AlignSelf(style.Center))
+			case DaemonConnected:
+				display.StatusBadge("Connected", true).Style(style.AlignSelf(style.Center))
 				meta := "Docker"
 				if a.daemonVersion.Get() != "" {
 					meta = "Docker " + a.daemonVersion.Get()
@@ -131,15 +132,17 @@ func (a *App) statusBar() {
 				if a.daemonAPI.Get() != "" {
 					meta += " · API " + a.daemonAPI.Get()
 				}
-				ui.Text(meta).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				typography.Caption(meta).Style(style.SingleLine(true), style.NoShrink(true))
+			default:
+				display.StatusBadge("Connecting…", false).Style(style.AlignSelf(style.Center))
 			}
 			if host := a.Host(); host != "" {
 				ui.Text("Docker daemon: "+host).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(host)
 			}
-			ui.Spacer()
-			ui.Checkbox(a.autoRefresh, "Auto-refresh").Key("auto-refresh").Style(style.FontSize(11.5), style.Height(20))
-			ui.Text("Dockhand v"+a.version).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		})
+		ui.Spacer()
+		choice.Toggle("Auto-refresh", a.autoRefresh).Key("auto-refresh").Style(style.NoShrink(true))
+		typography.Caption("Dockhand v" + a.version).Style(style.SingleLine(true))
 	})
 }
 
@@ -152,16 +155,19 @@ func (a *App) noticeView() {
 			return
 		}
 
+		mark := "circle-check"
 		color := style.Palette.Success
 		if n.err {
+			mark = "circle-alert"
 			color = style.Palette.Danger
 		}
 		row := ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(6, 10), style.Radius(8), style.Gap(8), style.Align(style.Center), style.Background(color.Alpha(0.12)), style.BorderWidth(1), style.BorderColor(color.Alpha(0.35)))
 		row.Children(func() {
-			ui.Text(n.text).Style(style.FontSize(12.5), style.TextColor(color), style.Grow(1), style.Basis(0))
-			ui.Button("Dismiss").Style(style.Height(22), style.Padding(2, 8)).OnClick(func() {
+			ui.Icon(icon.Must(mark)).Style(style.Size(16, 16), style.TextColor(color))
+			ui.Text(n.text).Style(style.FontSize(12.5), style.Grow(1), style.Basis(0))
+			button.Ghost("Dismiss", func() {
 				a.notice.Set(notice{})
-			})
+			}).Style(style.Height(22), style.Padding(2, 8), style.FontSize(11.5))
 		})
 	})
 }
@@ -172,9 +178,11 @@ func (a *App) errorState(title, msg string, unreachable bool, retry func()) {
 	if unreachable {
 		title = "Docker daemon unreachable"
 	}
-	card := ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(16, 18), style.Gap(8), style.Radius(10), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.MaxWidth(700))
-	card.Children(func() {
-		ui.Text(title).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(style.Palette.Danger), style.SingleLine(true))
+	layout.Panel(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Icon(icon.Must("triangle-alert")).Style(style.Size(18, 18), style.TextColor(style.Palette.Danger))
+			typography.Heading(title, 4).Style(style.TextColor(style.Palette.Danger), style.SingleLine(true))
+		})
 		if msg != "" {
 			ui.Text(msg).Style(style.FontSize(12.5), style.MaxWidth(640), style.LineHeight(1.35))
 		}
@@ -185,39 +193,54 @@ func (a *App) errorState(title, msg string, unreachable bool, retry func()) {
 			}
 		}
 		ui.Row().Style(style.Gap(8)).Children(func() {
-			ui.PrimaryButton("Retry").OnClick(retry)
+			button.Solid("Retry", retry)
 		})
+	}).Style(style.Width(style.Fill), style.MaxWidth(700), style.NoShrink(true))
+}
+
+// stateText keeps the state readable even without color.
+func (a *App) stateText(state container.ContainerState) {
+	label := string(state)
+	variant := display.BadgeNeutral
+	switch label {
+	case "running":
+		variant = display.BadgeSuccess
+	case "paused", "restarting":
+		variant = display.BadgeWarning
+	case "dead":
+		variant = display.BadgeDanger
+	case "":
+		label = "unknown"
+	}
+	display.Badge(label, display.BadgeOptions{Variant: variant}).Style(style.AlignSelf(style.Center), style.Padding(1, 6))
+}
+
+// compactWindow changes only when the window crosses the layout breakpoint.
+func compactWindow() *ui.Memo[bool] {
+	size := ui.Current().Size()
+	return ui.NewMemo(func() bool { return size.Get().Width < 950 })
+}
+
+// listToolbar keeps the search field mounted across refreshes and filter edits.
+func listToolbar(title string, filter *ui.Signal[string], state *ui.Signal[LoadState], refresh, actions func()) {
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+		typography.Heading(title, 3).Style(style.SingleLine(true), style.NoShrink(true))
+		ui.Spacer()
+		if filter != nil {
+			input.SearchInput(filter, input.SearchInputOptions{Placeholder: "Filter " + strings.ToLower(title)}).Style(style.Width(220), style.MinWidth(110))
+		}
+		if actions != nil {
+			actions()
+		}
+		button.RefreshButton("Refresh", func() bool { return state.Get() == LoadLoading }, refresh)
 	})
 }
 
-// stateText renders a container state in its color.
-func (a *App) stateText(state container.ContainerState) {
-	s := string(state)
-	color := style.Palette.TextMuted
-	switch s {
-	case "running":
-		color = style.Palette.Success
-	case "paused", "restarting":
-		color = style.Palette.Warning
-	case "dead":
-		color = style.Palette.Danger
-	}
-	if s == "" {
-		s = "unknown"
-	}
-	ui.Text(s).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(color), style.SingleLine(true))
-}
-
-// listToolbar is the shared header of the list views: title, optional
-// loading spinner and Refresh button.
-func (a *App) listToolbar(title string, loading func() bool, refresh func()) {
-	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(10)).Children(func() {
-		ui.Text(title).Style(style.FontSize(20), style.FontWeight(style.Bold), style.SingleLine(true))
-		ui.Spacer()
-		ui.Show(loading, func() {
-			ui.Spinner().Style(style.Width(14), style.Height(14))
-		})
-		ui.Button("Refresh").OnClick(refresh)
+// sectionHeading pairs the card title with its Lucide symbol.
+func sectionHeading(title, glyph string) {
+	ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+		ui.Icon(icon.Must(glyph)).Style(style.Size(16, 16), style.TextColor(style.Palette.Accent))
+		typography.Heading(title, 5).Style(style.SingleLine(true))
 	})
 }
 

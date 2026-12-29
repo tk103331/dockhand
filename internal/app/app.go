@@ -5,6 +5,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/ELY-Open-Source/CrychicUI/sound"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
@@ -288,6 +289,8 @@ type App struct {
 
 // New creates an App. It never returns nil.
 func New(opts Options) *App {
+	// CrychicUI plays synthesized cues on interactions by default.
+	sound.SetEnabled(false)
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = docker.DefaultTimeout

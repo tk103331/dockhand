@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ELY-Open-Source/CrychicUI/data"
+	"github.com/ELY-Open-Source/CrychicUI/feedback"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/volume"
@@ -38,15 +41,7 @@ func volumeSizeLabel(v volume.Volume) string {
 
 // volumesView draws the volume list with filter and removal.
 func (a *App) volumesView() {
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		ui.Text("Volumes").Style(s.FontSize(20), s.FontWeight(s.Bold), s.SingleLine(true))
-		ui.Spacer()
-		ui.SearchField(a.volumeFilter).Placeholder("Filter volumes").Label("Filter volumes").Style(s.Width(220))
-		ui.Show(func() bool { return a.volumesState.Get() == LoadLoading }, func() {
-			ui.Spinner().Style(s.Width(14), s.Height(14))
-		})
-		ui.Button("Refresh").OnClick(a.RefreshVolumes)
-	})
+	listToolbar("Volumes", a.volumeFilter, a.volumesState, a.RefreshVolumes, nil)
 
 	ui.Dynamic(func() {
 		switch a.volumesState.Get() {
@@ -69,34 +64,26 @@ func (a *App) volumeTable() {
 	if a.volumeFilter.Get() != "" && len(a.volumes.Get()) > 0 {
 		label = fmt.Sprintf("%d of %s", len(rows), plural(len(a.volumes.Get()), "volume", "volumes"))
 	}
-	ui.Text(label).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	typography.Caption(label).Style(s.NoShrink(true))
 
 	if len(a.volumes.Get()) == 0 {
-		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(6), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-		card.Children(func() {
-			ui.Text("No volumes").Style(s.FontSize(14), s.FontWeight(600))
-			ui.Text("There are no volumes on this Docker daemon.").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-		})
+		feedback.EmptyState("database", "No volumes", "There are no volumes on this Docker daemon.", "", nil)
 		return
 	}
 
 	if len(rows) == 0 {
-		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(8), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-		card.Children(func() {
-			ui.Text("No volumes match the filter.").Style(s.FontSize(13))
-			ui.Button("Clear filter").Style(s.Height(24), s.Padding(2, 10)).OnClick(func() { a.volumeFilter.Set("") })
-		})
+		feedback.EmptyState("search", "No volumes match the filter.", "", "Clear filter", func() { a.volumeFilter.Set("") })
 		return
 	}
 
 	cols := []ui.TableColumn{
-		{Title: "Name", MinWidth: 140},
-		{Title: "Driver", Width: 96},
+		{Title: "Name", MinWidth: 92},
+		{Title: "Driver", Width: 88},
 		{Title: "Size", Width: 90, Align: s.End},
 		{Title: "Created", Width: 172},
-		{Title: "Actions", Width: 96, Fixed: true},
+		{Title: "Actions", Width: 88, Fixed: true},
 	}
-	ui.Table(rows, func(v volume.Volume) string { return v.Name }, cols, func(v volume.Volume, col int) {
+	data.DataTable("Volumes", rows, func(v volume.Volume) string { return v.Name }, cols, func(v volume.Volume, col int) {
 		switch col {
 		case 0:
 			el := ui.Text(v.Name).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true), s.Ellipsis("…")).Tooltip(v.Name)
@@ -120,10 +107,10 @@ func (a *App) volumeTable() {
 					return
 				}
 				name := v.Name
-				a.smallActionButton(actionRemove, "vol-remove:"+name, true, func() { a.askRemoveVolume(name) })
+				actionButton(false, actionRemove, "vol-remove:"+name, func() { a.askRemoveVolume(name) })
 			})
 		}
-	}).Style(s.Grow(1))
+	}, data.DataTableOptions[string]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 }
 
 // askRemoveVolume opens a confirmation before removing a volume.
