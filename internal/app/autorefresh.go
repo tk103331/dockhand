@@ -53,13 +53,13 @@ func (a *App) stopAutoRefresh() {
 // closed, auto-refresh is paused, or a dialog is open. It runs on the UI
 // thread and uses the quiet refresh so a loaded table stays on screen.
 func (a *App) autoRefreshTick() {
-	if a.closed || !a.autoRefresh || a.engine == nil {
+	if a.closed || !a.autoRefresh.Get() || a.engine == nil {
 		return
 	}
-	if a.confirm != nil || a.create.Open {
+	if a.confirm.Get() != nil || a.create.Open.Get() {
 		return
 	}
-	switch a.page {
+	switch a.page.Get() {
 	case pageContainers:
 		a.refreshContainers(true)
 	case pageImages:

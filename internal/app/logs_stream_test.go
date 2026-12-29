@@ -70,7 +70,7 @@ func TestDetailLogsNonTTYStreamCanceledExitsReader(t *testing.T) {
 	}
 	tt.Frame()
 	sched.runJob(1)
-	sched.waitFor(t, "inspect", func() bool { return a.detail.InspectState == LoadLoaded })
+	sched.waitFor(t, "inspect", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
 
 	// Baseline before the log stream's goroutines (log job, scanner, demux)
 	// start, so a leak is observable as a permanent increase.
@@ -82,7 +82,7 @@ func TestDetailLogsNonTTYStreamCanceledExitsReader(t *testing.T) {
 	// Stream one multiplexed line and confirm it is demultiplexed and shown.
 	go func() { _, _ = rawW.Write(multiplexLogFrame(stdcopy.Stdout, "demuxed line\n")) }()
 	sched.waitFor(t, "demuxed line", func() bool {
-		return len(a.detail.Logs) == 1 && a.detail.Logs[0] == "demuxed line"
+		return len(a.detail.Logs.Get()) == 1 && a.detail.Logs.Get()[0] == "demuxed line"
 	})
 
 	// Navigate away mid-stream: cancels the log context and closes the reader.
@@ -165,7 +165,7 @@ func TestLoadLogsCancelMidStreamReturns(t *testing.T) {
 	}
 	tt.Frame()
 	sched.runJob(1)
-	sched.waitFor(t, "inspect loaded", func() bool { return a.detail.InspectState == LoadLoaded })
+	sched.waitFor(t, "inspect loaded", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
 
 	baseline := runtime.NumGoroutine()
 	sched.runJob(2) // the log stream job
@@ -175,7 +175,7 @@ func TestLoadLogsCancelMidStreamReturns(t *testing.T) {
 	if _, err := pw.Write([]byte("mid-stream line\n")); err != nil {
 		t.Fatalf("write line: %v", err)
 	}
-	sched.waitFor(t, "mid-stream line", func() bool { return len(a.detail.Logs) == 1 })
+	sched.waitFor(t, "mid-stream line", func() bool { return len(a.detail.Logs.Get()) == 1 })
 
 	// Cancel mid-stream by navigating away.
 	click(t, tt, "Images")

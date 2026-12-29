@@ -56,7 +56,7 @@ func TestDetailStatsPollsAndRenders(t *testing.T) {
 	}
 	tt.Frame()
 	p.until(t, "two stats samples", func() bool {
-		return a.detail.InspectState == LoadLoaded && a.detail.stats.State == LoadLoaded && len(a.detail.stats.Points) >= 2
+		return a.detail.InspectState.Get() == LoadLoaded && a.detail.stats.State.Get() == LoadLoaded && len(a.detail.stats.Points.Get()) >= 2
 	})
 	tt.Frame()
 	if calls.Load() < 2 {
@@ -104,13 +104,13 @@ func TestStatsStaleResultDiscarded(t *testing.T) {
 	}
 	sched.runJob(1) // stale sample finishes late
 	sched.runPosts()
-	if a.detail.stats.State == LoadLoaded || len(a.detail.stats.Points) != 0 {
-		t.Fatalf("stale stats applied: state=%v points=%v", a.detail.stats.State, a.detail.stats.Points)
+	if a.detail.stats.State.Get() == LoadLoaded || len(a.detail.stats.Points.Get()) != 0 {
+		t.Fatalf("stale stats applied: state=%v points=%v", a.detail.stats.State.Get(), a.detail.stats.Points.Get())
 	}
 	sched.runJob(2)
 	sched.runPosts()
-	if a.detail.stats.State != LoadLoaded || len(a.detail.stats.Points) != 1 || a.detail.stats.Points[0] != 5 {
-		t.Fatalf("new stats not applied: state=%v points=%v", a.detail.stats.State, a.detail.stats.Points)
+	if a.detail.stats.State.Get() != LoadLoaded || len(a.detail.stats.Points.Get()) != 1 || a.detail.stats.Points.Get()[0] != 5 {
+		t.Fatalf("new stats not applied: state=%v points=%v", a.detail.stats.State.Get(), a.detail.stats.Points.Get())
 	}
 }
 
@@ -137,7 +137,7 @@ func TestStatsTickerStopsOnWindowClose(t *testing.T) {
 		t.Fatalf("Click(web): %v", err)
 	}
 	tt.Frame()
-	p.until(t, "stats loaded", func() bool { return a.detail.stats.State == LoadLoaded })
+	p.until(t, "stats loaded", func() bool { return a.detail.stats.State.Get() == LoadLoaded })
 	a.markClosed()
 	p.forDuration(20 * time.Millisecond)
 	n := calls.Load()
@@ -161,8 +161,9 @@ func TestStatsRequestCanceledWithPoller(t *testing.T) {
 	}
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
 	a.timeout = time.Hour // prove the poller, not the deadline, aborts the request
-	a.page = pageDetail
-	a.detail = detailState{ID: "c1"}
+	a.page.Set(pageDetail)
+	a.detail = newDetailState()
+	a.detail.ID.Set("c1")
 	a.startStatsPoll()
 	defer a.markClosed()
 	a.tickStats()
@@ -188,12 +189,14 @@ func TestStatsStaleResultDoesNotClearNewerInFlight(t *testing.T) {
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
 	defer a.markClosed()
 
-	a.page = pageDetail
-	a.detail = detailState{ID: "cA"}
+	a.page.Set(pageDetail)
+	a.detail = newDetailState()
+	a.detail.ID.Set("cA")
 	a.tickStats() // job 0: seq 1, InFlight=true
 	a.stopStatsPoll()
-	a.detail = detailState{ID: "cB"} // reuse the sequence space across containers
-	a.tickStats()                    // job 1: seq 1 again, InFlight=true
+	a.detail = newDetailState()
+	a.detail.ID.Set("cB") // reuse the sequence space across containers
+	a.tickStats()         // job 1: seq 1 again, InFlight=true
 
 	// A's stale result (same seq, different container) must not clear B's
 	// InFlight flag.
@@ -204,7 +207,7 @@ func TestStatsStaleResultDoesNotClearNewerInFlight(t *testing.T) {
 	}
 	sched.runJob(1)
 	sched.runPosts()
-	if a.detail.stats.InFlight || a.detail.stats.Sample.CPUPercent != 42 {
+	if a.detail.stats.InFlight || a.detail.stats.Sample.Get().CPUPercent != 42 {
 		t.Fatalf("B stats not applied: %+v", a.detail.stats)
 	}
 }

@@ -27,18 +27,18 @@ func (a *App) stopLogs() {
 		a.detail.logsCancel()
 		a.detail.logsCancel = nil
 	}
-	a.detail.LogsStreaming = false
+	a.detail.LogsStreaming.Set(false)
 }
 
 // stopFollowing is the Stop following control: it ends the live stream and
 // keeps the lines received so far.
 func (a *App) stopFollowing() {
 	d := &a.detail
-	d.LogsFollow = false
+	d.LogsFollow.Set(false)
 	d.LogsSeq++ // discard any post still in flight from the stopped stream
 	a.stopLogs()
-	if d.LogsState == LoadLoading {
-		d.LogsState = LoadLoaded
+	if d.LogsState.Get() == LoadLoading {
+		d.LogsState.Set(LoadLoaded)
 	}
 	a.invalidate()
 }
@@ -46,7 +46,7 @@ func (a *App) stopFollowing() {
 // startFollowing is the Follow control: it loads the last N lines again and
 // keeps streaming new ones.
 func (a *App) startFollowing() {
-	a.detail.LogsFollow = true
+	a.detail.LogsFollow.Set(true)
 	a.loadLogs()
 }
 
@@ -80,7 +80,7 @@ func scanLogLines(ctx context.Context, reader io.ReadCloser, lines chan<- string
 // discards results of any previous stream.
 func (a *App) loadLogs() {
 	d := &a.detail
-	id := d.ID
+	id := d.ID.Get()
 	if id == "" {
 		return
 	}
@@ -88,28 +88,28 @@ func (a *App) loadLogs() {
 	d.LogsSeq++
 	seq := d.LogsSeq
 	gen := a.detailGen
-	d.Logs = nil
-	d.LogsBase = 0
-	d.LogsErr = ""
+	d.Logs.Set(nil)
+	d.LogsBase.Set(0)
+	d.LogsErr.Set("")
 	if a.engine == nil {
-		d.LogsState = LoadError
-		d.LogsErr = "Docker is not configured: no engine is available."
+		d.LogsState.Set(LoadError)
+		d.LogsErr.Set("Docker is not configured: no engine is available.")
 		a.invalidate()
 		return
 	}
-	d.LogsState = LoadLoading
-	d.LogsStreaming = true
+	d.LogsState.Set(LoadLoading)
+	d.LogsStreaming.Set(true)
 	a.invalidate()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	d.logsCancel = cancel
 	engine := a.engine
-	follow := d.LogsFollow
-	tail := d.LogsTail
+	follow := d.LogsFollow.Get()
+	tail := d.LogsTail.Get()
 	if tail == "" {
 		tail = defaultLogTail
 	}
-	tty := d.Tty
+	tty := d.Tty.Get()
 
 	a.runAsync(func() {
 		rc, err := engine.Logs(ctx, id, docker.LogOptions{Follow: follow, Tail: tail})
@@ -119,9 +119,9 @@ func (a *App) loadLogs() {
 				if a.closed || gen != a.detailGen || seq != a.detail.LogsSeq {
 					return
 				}
-				a.detail.LogsState = LoadError
-				a.detail.LogsErr = docker.UserMessage(err)
-				a.detail.LogsStreaming = false
+				a.detail.LogsState.Set(LoadError)
+				a.detail.LogsErr.Set(docker.UserMessage(err))
+				a.detail.LogsStreaming.Set(false)
 				a.detail.logsCancel = nil
 				a.noteDaemonError(err)
 			})
@@ -149,8 +149,8 @@ func (a *App) loadLogs() {
 					return
 				}
 				a.appendLogs(chunk)
-				a.detail.LogsState = LoadLoaded
-				a.detail.LogsErr = ""
+				a.detail.LogsState.Set(LoadLoaded)
+				a.detail.LogsErr.Set("")
 			})
 		}
 
@@ -165,13 +165,13 @@ func (a *App) loadLogs() {
 					return
 				}
 				a.detail.logsCancel = nil
-				a.detail.LogsStreaming = false
-				if a.detail.LogsState == LoadLoading {
-					a.detail.LogsState = LoadLoaded
+				a.detail.LogsStreaming.Set(false)
+				if a.detail.LogsState.Get() == LoadLoading {
+					a.detail.LogsState.Set(LoadLoaded)
 				}
 				if err != nil && !errors.Is(err, io.EOF) && !wasCanceled {
-					a.detail.LogsState = LoadError
-					a.detail.LogsErr = "The log stream failed: " + err.Error()
+					a.detail.LogsState.Set(LoadError)
+					a.detail.LogsErr.Set("The log stream failed: " + err.Error())
 				}
 			})
 		}
@@ -209,11 +209,12 @@ func (a *App) appendLogs(lines []string) {
 	if len(lines) == 0 {
 		return
 	}
-	d.Logs = append(d.Logs, lines...)
-	if over := len(d.Logs) - maxLogLines; over > 0 {
-		keep := make([]string, len(d.Logs)-over)
-		copy(keep, d.Logs[over:])
-		d.Logs = keep
-		d.LogsBase += over
+	logs := append(append([]string(nil), d.Logs.Get()...), lines...)
+	base := d.LogsBase.Get()
+	if over := len(logs) - maxLogLines; over > 0 {
+		logs = logs[over:]
+		base += over
 	}
+	d.Logs.Set(logs)
+	d.LogsBase.Set(base)
 }

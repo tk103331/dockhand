@@ -120,20 +120,20 @@ func TestContainersFilterBox(t *testing.T) {
 		t.Fatalf("filtered texts: %v", tt.Texts())
 	}
 	// Filter to state as well.
-	a.containerFilter = "running"
+	a.containerFilter.Set("running")
 	tt.Frame()
 	if !tt.HasText("web") || tt.HasText("postgres:16") {
 		t.Fatalf("state filter texts: %v", tt.Texts())
 	}
 	// No match shows the empty filter state and Clear filter restores all.
-	a.containerFilter = "no-such-container"
+	a.containerFilter.Set("no-such-container")
 	tt.Frame()
 	if !tt.HasText("No containers match the filter.") || !tt.HasText("Clear filter") {
 		t.Fatalf("no-match texts: %v", tt.Texts())
 	}
 	click(t, tt, "Clear filter")
-	if a.containerFilter != "" || !tt.HasText("web") || !tt.HasText("db") {
-		t.Fatalf("after clear: filter=%q texts=%v", a.containerFilter, tt.Texts())
+	if a.containerFilter.Get() != "" || !tt.HasText("web") || !tt.HasText("db") {
+		t.Fatalf("after clear: filter=%q texts=%v", a.containerFilter.Get(), tt.Texts())
 	}
 }
 
@@ -235,8 +235,8 @@ func TestContainerStartAction(t *testing.T) {
 	if len(started) != 1 || started[0] != "db1" {
 		t.Fatalf("Start calls = %v", started)
 	}
-	if a.notice.err || a.notice.text != "Started db." || !tt.HasText("Started db.") {
-		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	if a.notice.Get().err || a.notice.Get().text != "Started db." || !tt.HasText("Started db.") {
+		t.Fatalf("notice = %+v texts=%v", a.notice.Get(), tt.Texts())
 	}
 	// The list refreshed after the action.
 	if a.ContainersState() != LoadLoaded || len(a.Containers()) != 1 {
@@ -272,12 +272,12 @@ func TestContainerStopAndRestartActions(t *testing.T) {
 	if stopped != "web1" || stopTimeout == nil || *stopTimeout != stopTimeoutSeconds {
 		t.Fatalf("Stop called with id=%q timeout=%v", stopped, stopTimeout)
 	}
-	if a.notice.text != "Stopped web." || !tt.HasText("Stopped web.") {
-		t.Fatalf("stop notice = %q texts=%v", a.notice.text, tt.Texts())
+	if a.notice.Get().text != "Stopped web." || !tt.HasText("Stopped web.") {
+		t.Fatalf("stop notice = %q texts=%v", a.notice.Get().text, tt.Texts())
 	}
 	click(t, tt, "Restart")
-	if restarted != "web1" || a.notice.text != "Restarted web." {
-		t.Fatalf("restart: id=%q notice=%q", restarted, a.notice.text)
+	if restarted != "web1" || a.notice.Get().text != "Restarted web." {
+		t.Fatalf("restart: id=%q notice=%q", restarted, a.notice.Get().text)
 	}
 }
 
@@ -300,7 +300,7 @@ func TestContainerRemoveAsksForConfirmation(t *testing.T) {
 	tt.Frame()
 
 	click(t, tt, "Remove")
-	if a.confirm == nil {
+	if a.confirm.Get() == nil {
 		t.Fatal("Remove did not open a confirmation")
 	}
 	if !tt.HasText(`Remove container "db"?`) || !tt.HasText("Cancel") {
@@ -312,8 +312,8 @@ func TestContainerRemoveAsksForConfirmation(t *testing.T) {
 
 	// Cancel leaves the container alone and closes the dialog.
 	click(t, tt, "Cancel")
-	if a.confirm != nil || removed != "" {
-		t.Fatalf("after Cancel: confirm=%v removed=%q", a.confirm != nil, removed)
+	if a.confirm.Get() != nil || removed != "" {
+		t.Fatalf("after Cancel: confirm=%v removed=%q", a.confirm.Get() != nil, removed)
 	}
 
 	// Confirm removes with Force and refreshes.
@@ -322,8 +322,8 @@ func TestContainerRemoveAsksForConfirmation(t *testing.T) {
 	if removed != "db1" || !removeOpts.Force {
 		t.Fatalf("Remove(id=%q, opts=%+v)", removed, removeOpts)
 	}
-	if a.confirm != nil || a.notice.text != "Removed db." || !tt.HasText("Removed db.") {
-		t.Fatalf("after confirm: confirm=%v notice=%q texts=%v", a.confirm != nil, a.notice.text, tt.Texts())
+	if a.confirm.Get() != nil || a.notice.Get().text != "Removed db." || !tt.HasText("Removed db.") {
+		t.Fatalf("after confirm: confirm=%v notice=%q texts=%v", a.confirm.Get() != nil, a.notice.Get().text, tt.Texts())
 	}
 }
 
@@ -342,18 +342,18 @@ func TestContainerActionErrorShownInNotice(t *testing.T) {
 	tt.Frame()
 	click(t, tt, "Stop")
 	want := "Could not stop web: Docker refused the request: container is paused"
-	if !a.notice.err || a.notice.text != want || !tt.HasText(want) {
-		t.Fatalf("notice = %+v, texts=%v", a.notice, tt.Texts())
+	if !a.notice.Get().err || a.notice.Get().text != want || !tt.HasText(want) {
+		t.Fatalf("notice = %+v, texts=%v", a.notice.Get(), tt.Texts())
 	}
-	if _, busy := a.pending["web1"]; busy {
+	if _, busy := a.pending.Get()["web1"]; busy {
 		t.Fatal("pending flag kept after failure")
 	}
-	if len(a.pending) != 0 {
-		t.Fatalf("pending = %v", a.pending)
+	if len(a.pending.Get()) != 0 {
+		t.Fatalf("pending = %v", a.pending.Get())
 	}
 	click(t, tt, "Dismiss")
-	if a.notice.text != "" || tt.HasText(want) {
-		t.Fatalf("notice not dismissed: %q", a.notice.text)
+	if a.notice.Get().text != "" || tt.HasText(want) {
+		t.Fatalf("notice not dismissed: %q", a.notice.Get().text)
 	}
 }
 

@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"dockhand/internal/docker"
@@ -16,16 +19,29 @@ import (
 const execTimeout = 60 * time.Second
 
 // execState is the one-shot exec form and its last result on the detail page.
+// The view-visible fields are signals; Seq and cancel are internal.
 type execState struct {
-	Cmd       string // the command line bound to the input
-	Output    string // combined stdout/stderr of the last successful run
-	ExitCode  int
-	HasResult bool
-	Running   bool
-	Err       string
+	Cmd       *ui.Signal[string] // the command line bound to the input
+	Output    *ui.Signal[string] // combined stdout/stderr of the last successful run
+	ExitCode  *ui.Signal[int]
+	HasResult *ui.Signal[bool]
+	Running   *ui.Signal[bool]
+	Err       *ui.Signal[string]
 	Seq       int
-	Truncated bool
+	Truncated *ui.Signal[bool]
 	cancel    context.CancelFunc
+}
+
+func newExecState() execState {
+	return execState{
+		Cmd:       ui.NewSignal(""),
+		Output:    ui.NewSignal(""),
+		ExitCode:  ui.NewSignal(0),
+		HasResult: ui.NewSignal(false),
+		Running:   ui.NewSignal(false),
+		Err:       ui.NewSignal(""),
+		Truncated: ui.NewSignal(false),
+	}
 }
 
 // runExec runs the command in the exec field inside the open container. The
@@ -34,36 +50,36 @@ type execState struct {
 // off the UI thread and its result is applied through post.
 func (a *App) runExec() {
 	d := &a.detail
-	if d.ID == "" || d.exec.Running {
+	if d.ID.Get() == "" || d.exec.Running.Get() {
 		return
 	}
-	a.detail.exec.Err = ""
-	cmd := strings.TrimSpace(d.exec.Cmd)
+	a.detail.exec.Err.Set("")
+	cmd := strings.TrimSpace(d.exec.Cmd.Get())
 	argv, err := splitCommand(cmd)
 	if err != nil {
-		d.exec.Err = err.Error()
+		d.exec.Err.Set(err.Error())
 		a.invalidate()
 		return
 	}
 	if len(argv) == 0 {
-		d.exec.Err = "Enter a command to run."
+		d.exec.Err.Set("Enter a command to run.")
 		a.invalidate()
 		return
 	}
 	if a.engine == nil {
-		d.exec.Err = "Docker is not configured: no engine is available."
+		d.exec.Err.Set("Docker is not configured: no engine is available.")
 		a.invalidate()
 		return
 	}
 	d.exec.Seq++
 	seq := d.exec.Seq
 	gen := a.detailGen
-	id := d.ID
-	d.exec.Running = true
-	d.exec.Output = ""
-	d.exec.HasResult = false
-	d.exec.Truncated = false
-	d.exec.Err = ""
+	id := d.ID.Get()
+	d.exec.Running.Set(true)
+	d.exec.Output.Set("")
+	d.exec.HasResult.Set(false)
+	d.exec.Truncated.Set(false)
+	d.exec.Err.Set("")
 	a.invalidate()
 
 	engine := a.engine
@@ -74,70 +90,64 @@ func (a *App) runExec() {
 		res, err := engine.Exec(ctx, id, argv, false)
 		a.post(func() {
 			dd := &a.detail
-			if a.closed || gen != a.detailGen || seq != dd.exec.Seq || a.page != pageDetail || dd.ID != id {
+			if a.closed || gen != a.detailGen || seq != dd.exec.Seq || a.page.Get() != pageDetail || dd.ID.Get() != id {
 				return
 			}
 			dd.exec.cancel = nil
-			dd.exec.Running = false
+			dd.exec.Running.Set(false)
 			if err != nil {
-				dd.exec.Err = docker.UserMessage(err)
+				dd.exec.Err.Set(docker.UserMessage(err))
 				a.noteDaemonError(err)
 				return
 			}
-			dd.exec.Output = res.Output
-			dd.exec.ExitCode = res.ExitCode
-			dd.exec.Truncated = res.Truncated
-			dd.exec.HasResult = true
+			dd.exec.Output.Set(res.Output)
+			dd.exec.ExitCode.Set(res.ExitCode)
+			dd.exec.Truncated.Set(res.Truncated)
+			dd.exec.HasResult.Set(true)
 		})
 	})
 }
 
 // execSection draws the one-shot exec card: command input, Run button, exit
 // code and the monospace output of the last run.
-func (a *App) execSection(c *ui.Context) {
-	t := c.Theme()
+func (a *App) execSection() {
 	d := &a.detail
-	card := ui.Column(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Padding(10, 14).Gap(8).Radius(10).
-		Background(t.Surface).Border(1, t.Border)
-	card.Children(func() {
-		ui.Text(c, "Exec").FontSize(13).FontWeight(650).SingleLine()
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			input := ui.TextInput(c.Key("exec-cmd"), &d.exec.Cmd).
-				Placeholder("e.g. ls -la /app").Label("Command").Grow(1).Basis(0)
+	layout.Panel(func() {
+		sectionHeading("Exec", "terminal")
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			input := ui.TextInput(d.exec.Cmd).
+				Placeholder("e.g. ls -la /app").
+				OnSubmit(a.runExec).
+				Key("exec-cmd").
+				Label("Command").
+				Style(s.Grow(1), s.Basis(0), s.Font("monospace"), s.Padding(7, 10))
 			input.Disabled(d.exec.Running)
-			input.OnSubmit(a.runExec)
-			run := ui.PrimaryButton(c.Key("exec-run"), "Run")
-			run.Disabled(d.exec.Running)
-			run.OnClick(a.runExec)
+			button.LoadingButton("Run", d.exec.Running, a.runExec).Key("exec-run").Disabled(d.exec.Running)
 		})
-		if d.exec.Err != "" {
-			ui.Text(c, d.exec.Err).FontSize(12).TextColor(t.Danger).FillWidth().LineHeight(1.35)
-		}
-		if d.exec.Running {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c).Size(12, 12)
-				ui.Text(c, "Running…").FontSize(12).TextColor(t.TextMuted).SingleLine()
-			})
-		}
-		if d.exec.HasResult {
-			color := t.Success
-			if d.exec.ExitCode != 0 {
-				color = t.Danger
+		ui.Dynamic(func() {
+			if d.exec.Err.Get() != "" {
+				ui.Text(d.exec.Err.Get()).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 			}
-			ui.Text(c, fmt.Sprintf("Exit code %d", d.exec.ExitCode)).FontSize(12).FontWeight(550).
-				TextColor(color).SingleLine()
-			if d.exec.Truncated {
-				ui.Text(c, "Output was truncated; only the first part is shown.").FontSize(11.5).
-					TextColor(t.TextMuted).SingleLine()
+			if d.exec.Running.Get() {
+				typography.Caption("Running…")
 			}
-			out := strings.TrimRight(d.exec.Output, "\n")
-			if out == "" {
-				out = "(no output)"
+			if d.exec.HasResult.Get() {
+				color := s.Palette.Success
+				if d.exec.ExitCode.Get() != 0 {
+					color = s.Palette.Danger
+				}
+				ui.Textf("Exit code %d", d.exec.ExitCode.Get()).Style(s.FontSize(12), s.FontWeight(550), s.TextColor(color), s.SingleLine(true))
+				if d.exec.Truncated.Get() {
+					ui.Text("Output was truncated; only the first part is shown.").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+				}
+				out := strings.TrimRight(d.exec.Output.Get(), "\n")
+				if out == "" {
+					out = "(no output)"
+				}
+				ui.ScrollView().Label("Command output").Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(80), s.Padding(6, 8), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+					ui.Text(out).Style(s.FontSize(11.5), s.Font("monospace"), s.Width(s.Fill))
+				})
 			}
-			ui.Scroll(c).FillWidth().Grow(1).Basis(0).MinHeight(0).Padding(6, 8).Radius(6).
-				Background(t.Background).Border(1, t.Border).Children(func() {
-				ui.Text(c, out).FontSize(11.5).Font("monospace").FillWidth()
-			})
-		}
-	})
+		})
+	}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(s.MaxContent), s.MinHeight(134), s.Padding(10, 12))
 }

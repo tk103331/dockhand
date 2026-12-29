@@ -87,10 +87,10 @@ func TestLiveAppStatsExecAndEvents(t *testing.T) {
 	}
 	tt.Frame()
 	drain("inspect and two stats samples", func() bool {
-		return a.detail.InspectState == LoadLoaded && a.detail.stats.State == LoadLoaded && len(a.detail.stats.Points) >= 2
+		return a.detail.InspectState.Get() == LoadLoaded && a.detail.stats.State.Get() == LoadLoaded && len(a.detail.stats.Points.Get()) >= 2
 	})
 	tt.Frame()
-	sm := a.detail.stats.Sample
+	sm := a.detail.stats.Sample.Get()
 	t.Logf("live stats %s: cpu=%.2f%% mem=%d/%d rx=%d tx=%d pids=%d blk=%d/%d",
 		target, sm.CPUPercent, sm.MemoryUsage, sm.MemoryLimit, sm.NetworkRx, sm.NetworkTx, sm.PIDs, sm.BlockRead, sm.BlockWrite)
 	if sm.MemoryLimit == 0 || sm.PIDs == 0 {
@@ -106,13 +106,13 @@ func TestLiveAppStatsExecAndEvents(t *testing.T) {
 	tt.Type("echo hi")
 	tt.Frame()
 	click(t, tt, "Run")
-	drain("exec result", func() bool { return a.detail.exec.HasResult || a.detail.exec.Err != "" })
+	drain("exec result", func() bool { return a.detail.exec.HasResult.Get() || a.detail.exec.Err.Get() != "" })
 	tt.Frame()
-	if a.detail.exec.Err != "" {
-		t.Fatalf("exec error: %s", a.detail.exec.Err)
+	if a.detail.exec.Err.Get() != "" {
+		t.Fatalf("exec error: %s", a.detail.exec.Err.Get())
 	}
-	t.Logf("live exec %s echo hi: exit=%d output=%q", target, a.detail.exec.ExitCode, a.detail.exec.Output)
-	if a.detail.exec.ExitCode != 0 || strings.TrimSpace(a.detail.exec.Output) != "hi" {
+	t.Logf("live exec %s echo hi: exit=%d output=%q", target, a.detail.exec.ExitCode.Get(), a.detail.exec.Output.Get())
+	if a.detail.exec.ExitCode.Get() != 0 || strings.TrimSpace(a.detail.exec.Output.Get()) != "hi" {
 		t.Fatalf("exec = %+v, want exit 0 and output hi", a.detail.exec)
 	}
 	if !tt.HasText("Exit code 0") || !tt.HasText("hi") {
@@ -120,14 +120,14 @@ func TestLiveAppStatsExecAndEvents(t *testing.T) {
 	}
 
 	a.navigate(pageEvents)
-	drain("events subscribed", func() bool { return a.eventsState == LoadLoaded && a.eventsStreaming })
+	drain("events subscribed", func() bool { return a.eventsState.Get() == LoadLoaded && a.eventsStreaming.Get() })
 	tt.Frame()
 	if !tt.HasText("Events") || !tt.HasText("Pause") {
 		t.Fatalf("events view not rendered: %v", tt.Texts())
 	}
 	a.navigate(pageImages)
-	drain("images loaded after leaving events", func() bool { return a.ImageState() == LoadLoaded && !a.eventsStreaming })
-	if a.eventsStreaming || a.eventsCancel != nil {
+	drain("images loaded after leaving events", func() bool { return a.ImageState() == LoadLoaded && !a.eventsStreaming.Get() })
+	if a.eventsStreaming.Get() || a.eventsCancel != nil {
 		t.Fatal("events stream not canceled on navigate away")
 	}
 	a.markClosed()

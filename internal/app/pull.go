@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/feedback"
+	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"dockhand/internal/docker"
@@ -17,28 +21,28 @@ const maxPullStatus = 8
 // Progress messages hop to the UI thread through post; on success the image
 // list is refreshed, on failure the error shows inline.
 func (a *App) pullImage() {
-	if a.pullRunning {
+	if a.pullRunning.Get() {
 		return
 	}
-	ref := strings.TrimSpace(a.pullRef)
-	a.pullErr = ""
+	ref := strings.TrimSpace(a.pullRef.Get())
+	a.pullErr.Set("")
 	if ref == "" {
-		a.pullErr = "Enter an image reference to pull."
+		a.pullErr.Set("Enter an image reference to pull.")
 		a.invalidate()
 		return
 	}
 	if a.engine == nil {
-		a.pullErr = "Docker is not configured: no engine is available."
+		a.pullErr.Set("Docker is not configured: no engine is available.")
 		a.invalidate()
 		return
 	}
 	a.pullSeq++
 	seq := a.pullSeq
-	a.pullRunning = true
-	a.pullActiveRef = ref
-	a.pullProgress = -1 // unknown until a layer reports a total
-	a.pullStatus = nil
-	a.pullErr = ""
+	a.pullRunning.Set(true)
+	a.pullActiveRef.Set(ref)
+	a.pullProgress.Set(-1) // unknown until a layer reports a total
+	a.pullStatus.Set(nil)
+	a.pullErr.Set("")
 	a.invalidate()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -76,7 +80,7 @@ func (a *App) pullImage() {
 					if frac > 1 {
 						frac = 1
 					}
-					a.pullProgress = frac
+					a.pullProgress.Set(frac)
 				}
 				if line != "" {
 					a.appendPullStatus(line)
@@ -89,22 +93,22 @@ func (a *App) pullImage() {
 				return
 			}
 			a.pullCancel = nil
-			a.pullRunning = false
+			a.pullRunning.Set(false)
 			if err != nil {
 				a.noteDaemonError(err)
-				a.pullErr = docker.UserMessage(err)
+				a.pullErr.Set(docker.UserMessage(err))
 				return
 			}
-			a.pullProgress = 1
-			a.pullErr = ""
+			a.pullProgress.Set(1)
+			a.pullErr.Set("")
 			target := res.Ref
 			if target == "" {
 				target = ref
 			}
 			if res.Digest != "" {
-				a.notice = notice{text: fmt.Sprintf("Pulled %s (%s).", target, res.Digest)}
+				a.notice.Set(notice{text: fmt.Sprintf("Pulled %s (%s).", target, res.Digest)})
 			} else {
-				a.notice = notice{text: "Pulled " + target + "."}
+				a.notice.Set(notice{text: "Pulled " + target + "."})
 			}
 			a.RefreshImages()
 		})
@@ -120,24 +124,26 @@ func (a *App) stopPull() {
 		a.pullCancel()
 		a.pullCancel = nil
 	}
-	a.pullRunning = false
+	a.pullRunning.Set(false)
 	// Clear the transient status tail so a pull interrupted by leaving the
 	// Images page does not leave unfinished download messages behind when the
 	// user returns.
-	a.pullStatus = nil
-	a.pullErr = ""
-	a.pullProgress = -1
+	a.pullStatus.Set(nil)
+	a.pullErr.Set("")
+	a.pullProgress.Set(-1)
 }
 
 // appendPullStatus adds one line to the pull status tail, dropping the oldest
 // beyond maxPullStatus. It runs on the UI thread.
 func (a *App) appendPullStatus(line string) {
-	a.pullStatus = append(a.pullStatus, line)
-	if over := len(a.pullStatus) - maxPullStatus; over > 0 {
-		keep := make([]string, len(a.pullStatus)-over)
-		copy(keep, a.pullStatus[over:])
-		a.pullStatus = keep
+	status := append([]string(nil), a.pullStatus.Get()...)
+	status = append(status, line)
+	if over := len(status) - maxPullStatus; over > 0 {
+		keep := make([]string, len(status)-over)
+		copy(keep, status[over:])
+		status = keep
 	}
+	a.pullStatus.Set(status)
 }
 
 // formatPullProgress renders one pull progress message as a status line.
@@ -164,37 +170,36 @@ func formatPullProgress(p docker.PullProgress) string {
 
 // pullBar draws the pull field and, while a pull is running or has just
 // finished, its progress bar and last status lines.
-func (a *App) pullBar(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(8).Children(func() {
-		input := ui.TextInput(c.Key("pull-ref"), &a.pullRef).
-			Placeholder("Image to pull, e.g. alpine:latest").Label("Image reference").
-			Grow(1).Basis(0).MaxWidth(360)
+func (a *App) pullBar() {
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+		// TextField forwards edits but does not expose Enter submission.
+		input := ui.TextInput(a.pullRef).
+			Placeholder("Image to pull, e.g. alpine:latest").
+			OnSubmit(a.pullImage).
+			Key("pull-ref").
+			Label("Image reference").
+			Style(style.Grow(1), style.Basis(0), style.MaxWidth(400), style.Padding(7, 12))
 		input.Disabled(a.pullRunning)
-		input.OnSubmit(a.pullImage)
-		pull := ui.PrimaryButton(c.Key("pull-btn"), "Pull")
-		pull.Disabled(a.pullRunning)
-		pull.OnClick(a.pullImage)
-		if a.pullRunning {
-			ui.Spinner(c).Size(14, 14)
-		}
+		button.LoadingButton("Pull", a.pullRunning, a.pullImage).Key("pull-btn").Disabled(a.pullRunning)
 	})
-	if !a.pullRunning && a.pullErr == "" && len(a.pullStatus) == 0 {
-		return
-	}
-	card := ui.Column(c).FillWidth().Shrink(0).Padding(8, 12).Gap(4).Radius(8).
-		Background(t.Surface).Border(1, t.Border)
-	card.Children(func() {
-		if a.pullRunning {
-			ui.Text(c, "Pulling "+a.pullActiveRef).FontSize(12).FontWeight(550).SingleLine().Ellipsis("…").Tooltip(a.pullActiveRef)
-			ui.Progress(c, a.pullProgress).Label("Pull progress")
-		}
-		for _, line := range a.pullStatus {
-			ui.Text(c, line).FontSize(11).Font("monospace").TextColor(t.TextMuted).
-				SingleLine().Ellipsis("…").Tooltip(line)
-		}
-		if a.pullErr != "" {
-			ui.Text(c, a.pullErr).FontSize(12).TextColor(t.Danger).FillWidth().LineHeight(1.35)
-		}
+
+	ui.Show(func() bool { return a.pullRunning.Get() || a.pullErr.Get() != "" || len(a.pullStatus.Get()) > 0 }, func() {
+		layout.Panel(func() {
+			ui.Show(a.pullRunning, func() {
+				ui.Text(func() string { return "Pulling " + a.pullActiveRef.Get() }).Style(style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…")).Tooltip(a.pullActiveRef)
+				// Show only the busy indicator until Docker reports a total.
+				ui.Show(func() bool { return a.pullProgress.Get() >= 0 }, func() {
+					feedback.ProgressBar("Pull progress", a.pullProgress)
+				})
+			})
+			ui.Dynamic(func() {
+				for _, line := range a.pullStatus.Get() {
+					ui.Text(line).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(line)
+				}
+			})
+			ui.Show(func() bool { return a.pullErr.Get() != "" }, func() {
+				ui.Text(a.pullErr).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
+			})
+		}).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(4))
 	})
 }
