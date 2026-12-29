@@ -75,7 +75,7 @@ func openDetail(t *testing.T, a *App, tt *ui.Tester, p *pumper) {
 	tt.Frame()
 	click(t, tt, "web")
 	p.until(t, "detail loaded", func() bool {
-		return a.detail.InspectState != LoadLoading && a.detail.LogsState != LoadLoading
+		return a.detail.InspectState.Get() != LoadLoading && a.detail.LogsState.Get() != LoadLoading
 	})
 	tt.Frame()
 	if a.Page() != pageDetail {
@@ -133,8 +133,8 @@ func TestDetailLogsEmpty(t *testing.T) {
 	if !tt.HasText("No logs to show.") {
 		t.Fatalf("empty logs state: %v", tt.Texts())
 	}
-	if a.detail.LogsState != LoadLoaded {
-		t.Fatalf("logs state = %v", a.detail.LogsState)
+	if a.detail.LogsState.Get() != LoadLoaded {
+		t.Fatalf("logs state = %v", a.detail.LogsState.Get())
 	}
 }
 
@@ -147,8 +147,8 @@ func TestDetailLogsNilStreamDoesNotPanic(t *testing.T) {
 	})
 	a, tt, p := newDetailApp(t, engine)
 	openDetail(t, a, tt, p)
-	if a.detail.LogsState != LoadLoaded {
-		t.Fatalf("logs state = %v, want LoadLoaded", a.detail.LogsState)
+	if a.detail.LogsState.Get() != LoadLoaded {
+		t.Fatalf("logs state = %v, want LoadLoaded", a.detail.LogsState.Get())
 	}
 	if !tt.HasText("No logs to show.") {
 		t.Fatalf("empty logs state not shown: %v", tt.Texts())
@@ -173,7 +173,7 @@ func TestDetailLogsErrorAndRetry(t *testing.T) {
 	}
 	fail = false
 	click(t, tt, "Retry logs")
-	p.until(t, "logs reloaded", func() bool { return a.detail.LogsState == LoadLoaded })
+	p.until(t, "logs reloaded", func() bool { return a.detail.LogsState.Get() == LoadLoaded })
 	tt.Frame()
 	if !tt.HasText("recovered line") || tt.HasText("Retry logs") {
 		t.Fatalf("after Retry logs: %v", tt.Texts())
@@ -203,7 +203,7 @@ func TestDetailInspectUnreachableAndRetry(t *testing.T) {
 	fail = false
 	click(t, tt, "Retry")
 	p.until(t, "detail reloaded", func() bool {
-		return a.detail.InspectState == LoadLoaded && a.detail.LogsState != LoadLoading
+		return a.detail.InspectState.Get() == LoadLoaded && a.detail.LogsState.Get() != LoadLoading
 	})
 	tt.Frame()
 	for _, want := range []string{"nginx:latest", "3 variables", "log line", "Connected"} {
@@ -241,14 +241,14 @@ func TestDetailActionStopRefreshesInspect(t *testing.T) {
 	beforeLogs := logCalls
 	click(t, tt, "Stop")
 	p.until(t, "detail refreshed", func() bool {
-		return a.notice.text != "" && a.detail.InspectState == LoadLoaded && a.detail.LogsState != LoadLoading
+		return a.notice.Get().text != "" && a.detail.InspectState.Get() == LoadLoaded && a.detail.LogsState.Get() != LoadLoading
 	})
 	tt.Frame()
 	if stopped != "c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
 		t.Fatalf("Stop id = %q", stopped)
 	}
-	if a.notice.text != "Stopped web." || !tt.HasText("Stopped web.") {
-		t.Fatalf("notice = %q texts=%v", a.notice.text, tt.Texts())
+	if a.notice.Get().text != "Stopped web." || !tt.HasText("Stopped web.") {
+		t.Fatalf("notice = %q texts=%v", a.notice.Get().text, tt.Texts())
 	}
 	if inspectCalls < 2 || logCalls <= beforeLogs {
 		t.Fatalf("detail not refreshed: inspectCalls=%d logCalls=%d->%d", inspectCalls, beforeLogs, logCalls)
@@ -256,8 +256,8 @@ func TestDetailActionStopRefreshesInspect(t *testing.T) {
 	if !tt.HasText("Start") || tt.HasText("Restart") {
 		t.Fatalf("stopped detail should offer Start only: %v", tt.Texts())
 	}
-	if a.page != pageDetail {
-		t.Fatalf("page = %q after detail action", a.page)
+	if a.page.Get() != pageDetail {
+		t.Fatalf("page = %q after detail action", a.page.Get())
 	}
 }
 
@@ -298,7 +298,7 @@ func TestDetailLogsStreamAndStopFollowing(t *testing.T) {
 	tt.Frame()
 	// Job 1 inspects, then publishes; its post starts the log stream as job 2.
 	sched.runJob(1)
-	sched.waitFor(t, "inspect loaded", func() bool { return a.detail.InspectState == LoadLoaded })
+	sched.waitFor(t, "inspect loaded", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
 	if sched.jobCount() != 3 {
 		t.Fatalf("jobs after inspect = %d, want 3 (list, inspect, logs)", sched.jobCount())
 	}
@@ -311,7 +311,7 @@ func TestDetailLogsStreamAndStopFollowing(t *testing.T) {
 	if _, err := pw.Write([]byte("first line\n")); err != nil {
 		t.Fatalf("write first line: %v", err)
 	}
-	sched.waitFor(t, "first line", func() bool { return len(a.detail.Logs) == 1 && a.detail.LogsState == LoadLoaded })
+	sched.waitFor(t, "first line", func() bool { return len(a.detail.Logs.Get()) == 1 && a.detail.LogsState.Get() == LoadLoaded })
 	tt.Frame()
 	if !tt.HasText("first line") || tt.HasText("Loading logs…") {
 		t.Fatalf("first line not rendered: %v", tt.Texts())
@@ -320,7 +320,7 @@ func TestDetailLogsStreamAndStopFollowing(t *testing.T) {
 	if _, err := pw.Write([]byte("second line\n")); err != nil {
 		t.Fatalf("write second line: %v", err)
 	}
-	sched.waitFor(t, "second line", func() bool { return len(a.detail.Logs) == 2 })
+	sched.waitFor(t, "second line", func() bool { return len(a.detail.Logs.Get()) == 2 })
 	tt.Frame()
 	if !tt.HasText("second line") || !tt.HasText("first line") {
 		t.Fatalf("streamed lines not rendered: %v", tt.Texts())
@@ -328,23 +328,23 @@ func TestDetailLogsStreamAndStopFollowing(t *testing.T) {
 
 	// Stop following keeps the lines and switches the control to Follow.
 	click(t, tt, "Stop following")
-	if a.detail.LogsFollow || !tt.HasText("Follow") || tt.HasText("Stop following") {
-		t.Fatalf("stop following: follow=%v texts=%v", a.detail.LogsFollow, tt.Texts())
+	if a.detail.LogsFollow.Get() || !tt.HasText("Follow") || tt.HasText("Stop following") {
+		t.Fatalf("stop following: follow=%v texts=%v", a.detail.LogsFollow.Get(), tt.Texts())
 	}
 	if !tt.HasText("first line") || !tt.HasText("second line") {
 		t.Fatalf("lines lost after stop following: %v", tt.Texts())
 	}
-	if a.detail.LogsStreaming {
+	if a.detail.LogsStreaming.Get() {
 		t.Fatal("still streaming after Stop following")
 	}
 
 	// Follow re-opens the stream with the current tail.
 	click(t, tt, "Follow")
-	if !a.detail.LogsFollow || !tt.HasText("Stop following") {
-		t.Fatalf("follow did not restart: follow=%v texts=%v", a.detail.LogsFollow, tt.Texts())
+	if !a.detail.LogsFollow.Get() || !tt.HasText("Stop following") {
+		t.Fatalf("follow did not restart: follow=%v texts=%v", a.detail.LogsFollow.Get(), tt.Texts())
 	}
 	sched.runJob(3)
-	sched.waitFor(t, "fresh line", func() bool { return len(a.detail.Logs) == 1 && a.detail.Logs[0] == "fresh line" })
+	sched.waitFor(t, "fresh line", func() bool { return len(a.detail.Logs.Get()) == 1 && a.detail.Logs.Get()[0] == "fresh line" })
 	tt.Frame()
 	if !tt.HasText("fresh line") || tt.HasText("first line") {
 		t.Fatalf("reloaded logs not rendered: %v", tt.Texts())
@@ -373,9 +373,9 @@ func TestDetailLogsTailOption(t *testing.T) {
 		t.Fatalf("tail select popup did not open; texts: %v", tt.Texts())
 	}
 	click(t, tt, "500")
-	p.until(t, "logs reloaded", func() bool { return a.detail.LogsState == LoadLoaded })
-	if a.detail.LogsTail != "500" || tailSeen != "500" {
-		t.Fatalf("tail = %q, seen = %q; texts: %v", a.detail.LogsTail, tailSeen, tt.Texts())
+	p.until(t, "logs reloaded", func() bool { return a.detail.LogsState.Get() == LoadLoaded })
+	if a.detail.LogsTail.Get() != "500" || tailSeen != "500" {
+		t.Fatalf("tail = %q, seen = %q; texts: %v", a.detail.LogsTail.Get(), tailSeen, tt.Texts())
 	}
 }
 
@@ -409,20 +409,20 @@ func TestDetailRemoveReturnsToList(t *testing.T) {
 	openDetail(t, a, tt, p)
 
 	click(t, tt, "Remove")
-	if a.confirm == nil {
+	if a.confirm.Get() == nil {
 		t.Fatal("Remove did not open a confirmation")
 	}
 	click(t, tt, "Remove") // confirm the removal
 	p.until(t, "removed and returned to list", func() bool {
-		return a.page == pageContainers && a.ContainersState() == LoadLoaded
+		return a.page.Get() == pageContainers && a.ContainersState() == LoadLoaded
 	})
 	tt.Frame()
 
 	if !removed {
 		t.Fatal("Remove was not called")
 	}
-	if a.page != pageContainers {
-		t.Fatalf("page = %q after removing the open container, want containers; texts: %v", a.page, tt.Texts())
+	if a.page.Get() != pageContainers {
+		t.Fatalf("page = %q after removing the open container, want containers; texts: %v", a.page.Get(), tt.Texts())
 	}
 	if tt.HasText("Could not inspect container") {
 		t.Fatalf("stranded on a broken detail page after removal: %v", tt.Texts())

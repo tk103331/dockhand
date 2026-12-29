@@ -41,24 +41,25 @@ func TestAutoRefreshTicksListPagesAndRespectsPauseAndDialogs(t *testing.T) {
 	if a.ContainersState() != LoadLoaded {
 		t.Fatalf("state while auto-refreshing = %v, want LoadLoaded", a.ContainersState())
 	}
+	tt.Frame()
 	if !tt.HasText("web") {
 		t.Fatal("loaded list vanished during auto-refresh")
 	}
 
 	// A confirmation dialog pauses auto-refresh.
-	a.confirm = &Confirm{Title: "Confirm?", Body: "Paused", Buttons: []string{"Cancel", "OK"}}
+	a.confirm.Set(&Confirm{Title: "Confirm?", Body: "Paused", Buttons: []string{"Cancel", "OK"}})
 	tt.Frame()
 	n := listCalls.Load()
 	p.forDuration(30 * time.Millisecond)
 	if listCalls.Load() != n {
 		t.Fatalf("auto refresh ran while a confirm dialog was open: %d -> %d", n, listCalls.Load())
 	}
-	a.confirm = nil
+	a.confirm.Set(nil)
 	tt.Frame()
 
 	// The Run container modal also pauses it.
 	click(t, tt, "Run container")
-	if !a.create.Open {
+	if !a.create.Open.Get() {
 		t.Fatal("create dialog did not open")
 	}
 	n = listCalls.Load()
@@ -70,7 +71,7 @@ func TestAutoRefreshTicksListPagesAndRespectsPauseAndDialogs(t *testing.T) {
 
 	// The status bar toggle pauses and resumes it.
 	click(t, tt, "Auto-refresh")
-	if a.autoRefresh {
+	if a.autoRefresh.Get() {
 		t.Fatal("Auto-refresh toggle did not turn off")
 	}
 	n = listCalls.Load()
@@ -79,7 +80,7 @@ func TestAutoRefreshTicksListPagesAndRespectsPauseAndDialogs(t *testing.T) {
 		t.Fatalf("auto refresh ran while paused by the toggle: %d -> %d", n, listCalls.Load())
 	}
 	click(t, tt, "Auto-refresh")
-	if !a.autoRefresh {
+	if !a.autoRefresh.Get() {
 		t.Fatal("Auto-refresh toggle did not turn on")
 	}
 	p.until(t, "auto refresh after resume", func() bool { return listCalls.Load() > n })
@@ -114,30 +115,30 @@ func TestAutoRefreshTickSkipsNonListPagesAndDialogs(t *testing.T) {
 		list: func(context.Context, bool) ([]container.Summary, error) { return viewTestContainers(), nil },
 	}
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
-	a.page = pageDetail
+	a.page.Set(pageDetail)
 	a.autoRefreshTick()
 	if len(sched.jobs) != 0 {
 		t.Fatalf("ticked on detail page: jobs = %d", len(sched.jobs))
 	}
-	a.page = pageContainers
-	a.autoRefresh = false
+	a.page.Set(pageContainers)
+	a.autoRefresh.Set(false)
 	a.autoRefreshTick()
 	if len(sched.jobs) != 0 {
 		t.Fatalf("ticked while toggle off: jobs = %d", len(sched.jobs))
 	}
-	a.autoRefresh = true
-	a.confirm = &Confirm{Title: "Confirm?"}
+	a.autoRefresh.Set(true)
+	a.confirm.Set(&Confirm{Title: "Confirm?"})
 	a.autoRefreshTick()
 	if len(sched.jobs) != 0 {
 		t.Fatalf("ticked while confirm dialog open: jobs = %d", len(sched.jobs))
 	}
-	a.confirm = nil
-	a.create.Open = true
+	a.confirm.Set(nil)
+	a.create.Open.Set(true)
 	a.autoRefreshTick()
 	if len(sched.jobs) != 0 {
 		t.Fatalf("ticked while create dialog open: jobs = %d", len(sched.jobs))
 	}
-	a.create.Open = false
+	a.create.Open.Set(false)
 	a.autoRefreshTick()
 	if len(sched.jobs) != 1 {
 		t.Fatalf("did not tick on containers page: jobs = %d", len(sched.jobs))
@@ -209,7 +210,7 @@ func TestAutoRefreshSkipsWhileListBusy(t *testing.T) {
 		},
 	}
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
-	a.page = pageContainers
+	a.page.Set(pageContainers)
 	a.RefreshContainers()
 	if len(sched.jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(sched.jobs))
@@ -243,7 +244,7 @@ func TestAutoRefreshSkipsWhileImagesBusy(t *testing.T) {
 		},
 	}
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
-	a.page = pageImages
+	a.page.Set(pageImages)
 	a.RefreshImages()
 	if len(sched.jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(sched.jobs))

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"dockhand/internal/docker"
@@ -20,13 +21,13 @@ const maxEvents = 500
 // discarded.
 func (a *App) startEvents() {
 	a.stopEvents()
-	a.eventsPaused = false
-	a.eventsErr = ""
-	a.eventsErrKind = ""
+	a.eventsPaused.Set(false)
+	a.eventsErr.Set("")
+	a.eventsErrKind.Set(docker.Kind(""))
 	if a.engine == nil {
-		a.eventsState = LoadError
-		a.eventsErr = "Docker is not configured: no engine is available."
-		a.eventsErrKind = docker.KindUnavailable
+		a.eventsState.Set(LoadError)
+		a.eventsErr.Set("Docker is not configured: no engine is available.")
+		a.eventsErrKind.Set(docker.KindUnavailable)
 		a.invalidate()
 		return
 	}
@@ -34,8 +35,8 @@ func (a *App) startEvents() {
 	seq := a.eventsSeq
 	ctx, cancel := context.WithCancel(context.Background())
 	a.eventsCancel = cancel
-	a.eventsStreaming = true
-	a.eventsState = LoadLoading
+	a.eventsStreaming.Set(true)
+	a.eventsState.Set(LoadLoading)
 	a.invalidate()
 
 	engine := a.engine
@@ -47,10 +48,10 @@ func (a *App) startEvents() {
 				if a.closed || seq != a.eventsSeq {
 					return
 				}
-				a.eventsState = LoadError
-				a.eventsErr = docker.UserMessage(err)
-				a.eventsErrKind = docker.KindOf(err)
-				a.eventsStreaming = false
+				a.eventsState.Set(LoadError)
+				a.eventsErr.Set(docker.UserMessage(err))
+				a.eventsErrKind.Set(docker.KindOf(err))
+				a.eventsStreaming.Set(false)
 				a.eventsCancel = nil
 				a.noteDaemonError(err)
 			})
@@ -60,10 +61,10 @@ func (a *App) startEvents() {
 			if a.closed || seq != a.eventsSeq {
 				return
 			}
-			if a.eventsState == LoadLoading {
-				a.eventsState = LoadLoaded
+			if a.eventsState.Get() == LoadLoading {
+				a.eventsState.Set(LoadLoaded)
 			}
-			a.eventsErr = ""
+			a.eventsErr.Set("")
 		})
 
 		var eventsCh <-chan docker.Event
@@ -90,10 +91,10 @@ func (a *App) startEvents() {
 				if a.closed || seq != a.eventsSeq {
 					return
 				}
-				a.eventsStreaming = false
+				a.eventsStreaming.Set(false)
 				a.eventsCancel = nil
-				if a.eventsState == LoadLoading {
-					a.eventsState = LoadLoaded
+				if a.eventsState.Get() == LoadLoading {
+					a.eventsState.Set(LoadLoaded)
 				}
 			})
 		}
@@ -117,7 +118,7 @@ func (a *App) startEvents() {
 				}
 				got := ev
 				a.post(func() {
-					if a.closed || seq != a.eventsSeq || a.eventsPaused {
+					if a.closed || seq != a.eventsSeq || a.eventsPaused.Get() {
 						return
 					}
 					a.prependEvent(got)
@@ -140,10 +141,10 @@ func (a *App) startEvents() {
 					if a.closed || seq != a.eventsSeq {
 						return
 					}
-					a.eventsState = LoadError
-					a.eventsErr = docker.UserMessage(err)
-					a.eventsErrKind = docker.KindOf(err)
-					a.eventsStreaming = false
+					a.eventsState.Set(LoadError)
+					a.eventsErr.Set(docker.UserMessage(err))
+					a.eventsErrKind.Set(docker.KindOf(err))
+					a.eventsStreaming.Set(false)
 					a.eventsCancel = nil
 					a.noteDaemonError(err)
 				})
@@ -161,29 +162,29 @@ func (a *App) stopEvents() {
 		a.eventsCancel = nil
 	}
 	a.eventsSeq++
-	a.eventsStreaming = false
+	a.eventsStreaming.Set(false)
 }
 
 // toggleEvents pauses the stream (keeping the list so far) or resumes it.
 func (a *App) toggleEvents() {
-	if a.eventsStreaming {
-		a.eventsPaused = true
+	if a.eventsStreaming.Get() {
+		a.eventsPaused.Set(true)
 		a.stopEvents()
-		if a.eventsState == LoadLoading {
+		if a.eventsState.Get() == LoadLoading {
 			// Pausing before the subscription finished loading must not strand
 			// the page on "Subscribing…" forever.
-			a.eventsState = LoadLoaded
+			a.eventsState.Set(LoadLoaded)
 		}
 		a.invalidate()
 		return
 	}
-	a.eventsPaused = false
+	a.eventsPaused.Set(false)
 	a.startEvents()
 }
 
 // clearEvents empties the events list without touching the subscription.
 func (a *App) clearEvents() {
-	a.events = nil
+	a.events.Set(nil)
 	a.invalidate()
 }
 
@@ -192,10 +193,11 @@ func (a *App) clearEvents() {
 func (a *App) prependEvent(ev docker.Event) {
 	a.eventsNextID++
 	entry := eventEntry{num: a.eventsNextID, ev: ev}
-	a.events = append([]eventEntry{entry}, a.events...)
-	if len(a.events) > maxEvents {
-		a.events = a.events[:maxEvents]
+	events := append([]eventEntry{entry}, a.events.Get()...)
+	if len(events) > maxEvents {
+		events = events[:maxEvents]
 	}
+	a.events.Set(events)
 }
 
 // actorLabel is the name of the event's actor, or its short ID when it has
@@ -211,82 +213,78 @@ func actorLabel(ev docker.Event) string {
 }
 
 // eventsView draws the daemon event stream, newest first.
-func (a *App) eventsView(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
-		ui.Text(c, "Events").FontSize(20).Bold().SingleLine()
-		if a.eventsStreaming {
-			ui.Spinner(c).Size(14, 14)
-		}
-		ui.Spacer(c)
-		toggle := "Resume"
-		if a.eventsStreaming {
-			toggle = "Pause"
-		}
-		ui.Button(c.Key("events-toggle"), toggle).OnClick(a.toggleEvents)
-		ui.Button(c.Key("events-clear"), "Clear").OnClick(a.clearEvents)
+func (a *App) eventsView() {
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
+		ui.Text("Events").Style(s.FontSize(20), s.FontWeight(s.Bold), s.SingleLine(true))
+		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
+			ui.Spinner().Style(s.Width(14), s.Height(14))
+		})
+		ui.Spacer()
+		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
+			ui.Button("Pause").Key("events-toggle").OnClick(a.toggleEvents)
+		}, func() {
+			ui.Button("Resume").Key("events-toggle").OnClick(a.toggleEvents)
+		})
+		ui.Button("Clear").Key("events-clear").OnClick(a.clearEvents)
 	})
 
-	switch a.eventsState {
-	case LoadIdle:
-		ui.Text(c, "Events have not been loaded yet.").TextColor(t.TextMuted)
-		return
-	case LoadError:
-		a.errorState(c, "Could not subscribe to events", a.eventsErr, a.eventsErrKind == docker.KindUnavailable, func() {
-			a.RefreshStatus()
-			a.startEvents()
-		})
-		return
-	case LoadLoading:
-		ui.Text(c, "Subscribing to Docker events…").FontSize(12.5).TextColor(t.TextMuted)
-		return
-	}
-
-	label := plural(len(a.events), "event", "events")
-	if !a.eventsStreaming && !a.eventsPaused {
-		label += " · stream ended"
-	}
-	if a.eventsPaused {
-		label += " · paused"
-	}
-	ui.Text(c, label).FontSize(12.5).TextColor(t.TextMuted).Shrink(0)
-
-	if len(a.events) == 0 {
-		text := "Waiting for events…"
-		if a.eventsPaused {
-			text = "Paused. Press Resume to keep receiving events."
+	ui.Dynamic(func() {
+		switch a.eventsState.Get() {
+		case LoadIdle:
+			ui.Text("Events have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+			return
+		case LoadError:
+			a.errorState("Could not subscribe to events", a.eventsErr.Get(), a.eventsErrKind.Get() == docker.KindUnavailable, func() {
+				a.RefreshStatus()
+				a.startEvents()
+			})
+			return
+		case LoadLoading:
+			ui.Text("Subscribing to Docker events…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			return
 		}
-		ui.Text(c, text).FontSize(12.5).TextColor(t.TextMuted)
-		return
-	}
 
-	rows := a.events
-	cols := []ui.TableColumn{
-		{Title: "Time", Width: 172},
-		{Title: "Type", Width: 104},
-		{Title: "Action", MinWidth: 120},
-		{Title: "Actor", MinWidth: 140},
-	}
-	a.eventsList.Key = func(i int) any { return rows[i].num }
-	a.eventsList.Label = func(i int) string {
-		ev := rows[i].ev
-		return "event " + ev.Type + " " + ev.Action + " " + actorLabel(ev)
-	}
-	ui.Table(c, &a.eventsList, cols, len(rows), func(row, col int) {
-		ev := rows[row].ev
-		switch col {
-		case 0:
-			ui.Text(c, formatUnix(ev.Time)).FontSize(12).TextColor(t.TextMuted).SingleLine()
-		case 1:
-			ui.Text(c, ev.Type).FontSize(12.5).SingleLine().Ellipsis("…").Tooltip(ev.Type)
-		case 2:
-			ui.Text(c, ev.Action).FontSize(12.5).FontWeight(550).SingleLine().Ellipsis("…").Tooltip(ev.Action)
-		case 3:
-			actor := actorLabel(ev)
-			el := ui.Text(c, actor).FontSize(12.5).SingleLine().Ellipsis("…").Tooltip(actor)
-			if ev.ActorID != "" {
-				el.Tooltip(actor + "\n" + ev.ActorID)
+		label := plural(len(a.events.Get()), "event", "events")
+		if !a.eventsStreaming.Get() && !a.eventsPaused.Get() {
+			label += " · stream ended"
+		}
+		if a.eventsPaused.Get() {
+			label += " · paused"
+		}
+		ui.Text(label).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+
+		if len(a.events.Get()) == 0 {
+			text := "Waiting for events…"
+			if a.eventsPaused.Get() {
+				text = "Paused. Press Resume to keep receiving events."
 			}
+			ui.Text(text).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			return
 		}
-	}).Grow(1)
+
+		rows := a.events.Get()
+		cols := []ui.TableColumn{
+			{Title: "Time", Width: 172},
+			{Title: "Type", Width: 104},
+			{Title: "Action", MinWidth: 120},
+			{Title: "Actor", MinWidth: 140},
+		}
+		ui.Table(rows, func(e eventEntry) int { return e.num }, cols, func(e eventEntry, col int) {
+			ev := e.ev
+			switch col {
+			case 0:
+				ui.Text(formatUnix(ev.Time)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			case 1:
+				ui.Text(ev.Type).Style(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ev.Type)
+			case 2:
+				ui.Text(ev.Action).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ev.Action)
+			case 3:
+				actor := actorLabel(ev)
+				el := ui.Text(actor).Style(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(actor)
+				if ev.ActorID != "" {
+					el.Tooltip(actor + "\n" + ev.ActorID)
+				}
+			}
+		}).Style(s.Grow(1))
+	})
 }

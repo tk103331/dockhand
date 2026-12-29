@@ -96,14 +96,14 @@ func TestVolumesFilterBox(t *testing.T) {
 	if !tt.HasText("1 of 2 volumes") || !tt.HasText("cache") || tt.HasText("pgdata") {
 		t.Fatalf("filtered texts: %v", tt.Texts())
 	}
-	a.volumeFilter = "zzz"
+	a.volumeFilter.Set("zzz")
 	tt.Frame()
 	if !tt.HasText("No volumes match the filter.") || !tt.HasText("Clear filter") {
 		t.Fatalf("no-match texts: %v", tt.Texts())
 	}
 	click(t, tt, "Clear filter")
-	if a.volumeFilter != "" || !tt.HasText("2 volumes") {
-		t.Fatalf("clear filter: %q texts=%v", a.volumeFilter, tt.Texts())
+	if a.volumeFilter.Get() != "" || !tt.HasText("2 volumes") {
+		t.Fatalf("clear filter: %q texts=%v", a.volumeFilter.Get(), tt.Texts())
 	}
 }
 
@@ -166,23 +166,23 @@ func TestVolumeRemoveAsksForConfirmation(t *testing.T) {
 	}
 	a, tt := singleVolumeApp(t, engine)
 	click(t, tt, "Remove")
-	if a.confirm == nil || !tt.HasText(`Remove volume "pgdata"?`) || !tt.HasText("Cancel") {
+	if a.confirm.Get() == nil || !tt.HasText(`Remove volume "pgdata"?`) || !tt.HasText("Cancel") {
 		t.Fatalf("confirmation not shown: %v", tt.Texts())
 	}
 	if calls != 0 {
 		t.Fatal("RemoveVolume called before confirmation")
 	}
 	click(t, tt, "Cancel")
-	if a.confirm != nil || calls != 0 {
-		t.Fatalf("after Cancel: confirm=%v calls=%d", a.confirm != nil, calls)
+	if a.confirm.Get() != nil || calls != 0 {
+		t.Fatalf("after Cancel: confirm=%v calls=%d", a.confirm.Get() != nil, calls)
 	}
 	click(t, tt, "Remove")
 	click(t, tt, "Remove")
 	if calls != 1 || removed != "pgdata" || force {
 		t.Fatalf("RemoveVolume(name=%q, force=%v) calls=%d", removed, force, calls)
 	}
-	if a.confirm != nil || a.notice.text != "Removed volume pgdata." || !tt.HasText("Removed volume pgdata.") {
-		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	if a.confirm.Get() != nil || a.notice.Get().text != "Removed volume pgdata." || !tt.HasText("Removed volume pgdata.") {
+		t.Fatalf("notice = %+v texts=%v", a.notice.Get(), tt.Texts())
 	}
 	if a.VolumeState() != LoadLoaded {
 		t.Fatalf("volumes not refreshed: %v", a.VolumeState())
@@ -200,7 +200,7 @@ func TestVolumeRemoveErrorNotice(t *testing.T) {
 	click(t, tt, "Remove")
 	click(t, tt, "Remove")
 	want := "Could not remove volume pgdata: Docker refused the request: volume is in use - [c1]"
-	if !a.notice.err || a.notice.text != want || !tt.HasText(want) {
-		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	if !a.notice.Get().err || a.notice.Get().text != want || !tt.HasText(want) {
+		t.Fatalf("notice = %+v texts=%v", a.notice.Get(), tt.Texts())
 	}
 }

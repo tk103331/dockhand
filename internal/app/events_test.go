@@ -41,7 +41,7 @@ func TestEventsStreamsNewestFirstAndRenders(t *testing.T) {
 	if a.Page() != pageEvents {
 		t.Fatalf("page = %q, want events", a.Page())
 	}
-	p.until(t, "events subscribed", func() bool { return a.eventsState == LoadLoaded && a.eventsStreaming })
+	p.until(t, "events subscribed", func() bool { return a.eventsState.Get() == LoadLoaded && a.eventsStreaming.Get() })
 	tt.Frame()
 	if !tt.HasText("Waiting for events…") {
 		t.Fatalf("waiting state missing; texts: %v", tt.Texts())
@@ -55,10 +55,10 @@ func TestEventsStreamsNewestFirstAndRenders(t *testing.T) {
 	for _, ev := range events {
 		ch1 <- ev
 	}
-	p.until(t, "three events", func() bool { return len(a.events) == 3 })
+	p.until(t, "three events", func() bool { return len(a.events.Get()) == 3 })
 	tt.Frame()
-	if a.events[0].ev.Action != "connect" || a.events[1].ev.Action != "die" || a.events[2].ev.Action != "start" {
-		t.Fatalf("events not newest first: %+v", a.events)
+	if a.events.Get()[0].ev.Action != "connect" || a.events.Get()[1].ev.Action != "die" || a.events.Get()[2].ev.Action != "start" {
+		t.Fatalf("events not newest first: %+v", a.events.Get())
 	}
 	for _, want := range []string{
 		"Events", "Pause", "Clear", "3 events", "Time", "Type", "Action", "Actor",
@@ -72,27 +72,27 @@ func TestEventsStreamsNewestFirstAndRenders(t *testing.T) {
 
 	// Pause cancels the stream and keeps the events received so far.
 	click(t, tt, "Pause")
-	if a.eventsStreaming || !a.eventsPaused || !tt.HasText("Resume") || tt.HasText("Pause") {
-		t.Fatalf("after Pause: streaming=%v paused=%v texts=%v", a.eventsStreaming, a.eventsPaused, tt.Texts())
+	if a.eventsStreaming.Get() || !a.eventsPaused.Get() || !tt.HasText("Resume") || tt.HasText("Pause") {
+		t.Fatalf("after Pause: streaming=%v paused=%v texts=%v", a.eventsStreaming.Get(), a.eventsPaused.Get(), tt.Texts())
 	}
-	if len(a.events) != 3 {
-		t.Fatalf("events lost on pause: %d", len(a.events))
+	if len(a.events.Get()) != 3 {
+		t.Fatalf("events lost on pause: %d", len(a.events.Get()))
 	}
 
 	// Clear empties the list while paused.
 	click(t, tt, "Clear")
-	if len(a.events) != 0 || !tt.HasText("0 events") || !tt.HasText("Paused. Press Resume to keep receiving events.") {
-		t.Fatalf("after Clear: events=%d texts=%v", len(a.events), tt.Texts())
+	if len(a.events.Get()) != 0 || !tt.HasText("0 events") || !tt.HasText("Paused. Press Resume to keep receiving events.") {
+		t.Fatalf("after Clear: events=%d texts=%v", len(a.events.Get()), tt.Texts())
 	}
 
 	// Resume opens a fresh subscription.
 	click(t, tt, "Resume")
 	p.until(t, "resubscribed", func() bool {
-		return a.eventsStreaming && a.eventsState == LoadLoaded && subCalls.Load() >= 2
+		return a.eventsStreaming.Get() && a.eventsState.Get() == LoadLoaded && subCalls.Load() >= 2
 	})
 	tt.Frame()
 	ch2 <- docker.Event{Type: "image", Action: "pull", ActorName: "alpine:latest", Time: 1767323070}
-	p.until(t, "resumed event", func() bool { return len(a.events) == 1 })
+	p.until(t, "resumed event", func() bool { return len(a.events.Get()) == 1 })
 	tt.Frame()
 	if !tt.HasText("image") || !tt.HasText("alpine:latest") || !tt.HasText("Pause") {
 		t.Fatalf("resumed event not rendered; texts: %v", tt.Texts())
@@ -102,8 +102,8 @@ func TestEventsStreamsNewestFirstAndRenders(t *testing.T) {
 	// even though the fake channel is never closed.
 	click(t, tt, "Images")
 	p.until(t, "images loaded", func() bool { return a.ImageState() == LoadLoaded })
-	if a.eventsStreaming || a.eventsCancel != nil {
-		t.Fatalf("event stream still live after navigating away: streaming=%v", a.eventsStreaming)
+	if a.eventsStreaming.Get() || a.eventsCancel != nil {
+		t.Fatalf("event stream still live after navigating away: streaming=%v", a.eventsStreaming.Get())
 	}
 	waitGoroutines(t, baseline)
 }
@@ -114,14 +114,14 @@ func TestEventsCapAndNewestFirst(t *testing.T) {
 	for i := 0; i < maxEvents+15; i++ {
 		a.prependEvent(docker.Event{Type: "container", Action: fmt.Sprintf("a%d", i), ActorName: "web", Time: int64(1000 + i)})
 	}
-	if len(a.events) != maxEvents {
-		t.Fatalf("events = %d, want %d", len(a.events), maxEvents)
+	if len(a.events.Get()) != maxEvents {
+		t.Fatalf("events = %d, want %d", len(a.events.Get()), maxEvents)
 	}
-	if a.events[0].ev.Action != fmt.Sprintf("a%d", maxEvents+14) {
-		t.Fatalf("newest = %q", a.events[0].ev.Action)
+	if a.events.Get()[0].ev.Action != fmt.Sprintf("a%d", maxEvents+14) {
+		t.Fatalf("newest = %q", a.events.Get()[0].ev.Action)
 	}
-	if a.events[len(a.events)-1].ev.Action != "a15" {
-		t.Fatalf("oldest kept = %q, want a15", a.events[len(a.events)-1].ev.Action)
+	if a.events.Get()[len(a.events.Get())-1].ev.Action != "a15" {
+		t.Fatalf("oldest kept = %q, want a15", a.events.Get()[len(a.events.Get())-1].ev.Action)
 	}
 }
 
@@ -144,8 +144,8 @@ func TestEventsSubscribeErrorAndRetry(t *testing.T) {
 	tt := ui.NewTester(a.view, 1040, 720)
 	tt.Frame()
 	click(t, tt, "Events")
-	if a.Page() != pageEvents || a.eventsState != LoadError {
-		t.Fatalf("page=%q state=%v", a.Page(), a.eventsState)
+	if a.Page() != pageEvents || a.eventsState.Get() != LoadError {
+		t.Fatalf("page=%q state=%v", a.Page(), a.eventsState.Get())
 	}
 	for _, want := range []string{"Docker daemon unreachable", msg, "Retry"} {
 		if !tt.HasText(want) {
@@ -154,8 +154,8 @@ func TestEventsSubscribeErrorAndRetry(t *testing.T) {
 	}
 	fail.Store(false)
 	click(t, tt, "Retry")
-	if a.eventsState != LoadLoaded || !tt.HasText("Waiting for events…") {
-		t.Fatalf("after retry: state=%v texts=%v", a.eventsState, tt.Texts())
+	if a.eventsState.Get() != LoadLoaded || !tt.HasText("Waiting for events…") {
+		t.Fatalf("after retry: state=%v texts=%v", a.eventsState.Get(), tt.Texts())
 	}
 }
 
@@ -168,10 +168,10 @@ func TestEventsNilStreamIsEmptyStream(t *testing.T) {
 	tt := ui.NewTester(a.view, 1040, 720)
 	a.navigate(pageEvents)
 	tt.Frame()
-	if a.eventsState != LoadLoaded || !tt.HasText("Waiting for events…") {
-		t.Fatalf("state=%v texts=%v", a.eventsState, tt.Texts())
+	if a.eventsState.Get() != LoadLoaded || !tt.HasText("Waiting for events…") {
+		t.Fatalf("state=%v texts=%v", a.eventsState.Get(), tt.Texts())
 	}
-	if a.eventsStreaming {
+	if a.eventsStreaming.Get() {
 		t.Fatal("nil stream still marked streaming")
 	}
 }
@@ -180,12 +180,12 @@ func TestEventsPauseWhileLoadingShowsPaused(t *testing.T) {
 	sched := &manualScheduler{}
 	a := New(Options{Engine: &fakeEngine{host: "unix:///x"}, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
 	a.startEvents()
-	if a.eventsState != LoadLoading || !a.eventsStreaming {
-		t.Fatalf("state=%v streaming=%v", a.eventsState, a.eventsStreaming)
+	if a.eventsState.Get() != LoadLoading || !a.eventsStreaming.Get() {
+		t.Fatalf("state=%v streaming=%v", a.eventsState.Get(), a.eventsStreaming.Get())
 	}
 	a.toggleEvents() // pause before the subscription finished loading
-	if a.eventsState != LoadLoaded || a.eventsStreaming || !a.eventsPaused {
-		t.Fatalf("after pause while loading: state=%v streaming=%v paused=%v", a.eventsState, a.eventsStreaming, a.eventsPaused)
+	if a.eventsState.Get() != LoadLoaded || a.eventsStreaming.Get() || !a.eventsPaused.Get() {
+		t.Fatalf("after pause while loading: state=%v streaming=%v paused=%v", a.eventsState.Get(), a.eventsStreaming.Get(), a.eventsPaused.Get())
 	}
 }
 
@@ -204,11 +204,11 @@ func TestEventsAsyncErrorRendered(t *testing.T) {
 	defer a.markClosed()
 	p := newPumper(sched)
 	a.navigate(pageEvents)
-	p.until(t, "subscribed", func() bool { return a.eventsState == LoadLoaded })
+	p.until(t, "subscribed", func() bool { return a.eventsState.Get() == LoadLoaded })
 	errCh <- &docker.Error{Op: "Events", Kind: docker.KindInternal, Host: "unix:///x", Message: msg}
-	p.until(t, "error rendered", func() bool { return a.eventsState == LoadError })
-	if a.eventsErr != msg || a.eventsStreaming {
-		t.Fatalf("err=%q streaming=%v", a.eventsErr, a.eventsStreaming)
+	p.until(t, "error rendered", func() bool { return a.eventsState.Get() == LoadError })
+	if a.eventsErr.Get() != msg || a.eventsStreaming.Get() {
+		t.Fatalf("err=%q streaming=%v", a.eventsErr.Get(), a.eventsStreaming.Get())
 	}
 }
 
@@ -236,10 +236,10 @@ func TestEventsTerminalErrorWinsOverClosedEvents(t *testing.T) {
 		a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
 		p := newPumper(sched)
 		a.navigate(pageEvents)
-		p.until(t, "events settled", func() bool { return !a.eventsStreaming })
+		p.until(t, "events settled", func() bool { return !a.eventsStreaming.Get() })
 		a.markClosed()
-		if a.eventsState != LoadError || a.eventsErr != msg {
-			t.Fatalf("iteration %d: terminal error was lost: state=%v err=%q", i, a.eventsState, a.eventsErr)
+		if a.eventsState.Get() != LoadError || a.eventsErr.Get() != msg {
+			t.Fatalf("iteration %d: terminal error was lost: state=%v err=%q", i, a.eventsState.Get(), a.eventsErr.Get())
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
 
@@ -25,39 +26,40 @@ const (
 const stopTimeoutSeconds = 10
 
 // containersView draws the container list: search, table and per-row actions.
-func (a *App) containersView(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Gap(10).Children(func() {
-		ui.Text(c, "Containers").FontSize(20).Bold().SingleLine()
-		ui.Spacer(c)
-		ui.SearchField(c, &a.containerFilter).Placeholder("Filter containers").Label("Filter containers").Width(220)
-		if a.containersState == LoadLoading {
-			ui.Spinner(c).Size(14, 14)
-		}
-		ui.PrimaryButton(c.Key("run-container"), "Run container").OnClick(a.openCreateForm)
-		ui.Button(c, "Refresh").OnClick(a.RefreshContainers)
+func (a *App) containersView() {
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
+		ui.Text("Containers").Style(s.FontSize(20), s.FontWeight(s.Bold), s.SingleLine(true))
+		ui.Spacer()
+		ui.SearchField(a.containerFilter).Placeholder("Filter containers").Label("Filter containers").Style(s.Width(220))
+		ui.Show(func() bool { return a.containersState.Get() == LoadLoading }, func() {
+			ui.Spinner().Style(s.Width(14), s.Height(14))
+		})
+		ui.PrimaryButton("Run container").Key("run-container").OnClick(a.openCreateForm)
+		ui.Button("Refresh").OnClick(a.RefreshContainers)
 	})
 
-	switch a.containersState {
-	case LoadIdle:
-		ui.Text(c, "Containers have not been loaded yet.").TextColor(t.TextMuted)
-	case LoadLoading:
-		ui.Text(c, "Loading containers…").TextColor(t.TextMuted)
-	case LoadError:
-		a.errorState(c, "Could not load containers", a.containersErr, a.containersErrKind == docker.KindUnavailable, a.retry(pageContainers))
-	case LoadLoaded:
-		a.containerTable(c)
-	}
+	ui.Dynamic(func() {
+		switch a.containersState.Get() {
+		case LoadIdle:
+			ui.Text("Containers have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+		case LoadLoading:
+			ui.Text("Loading containers…").Style(s.TextColor(s.Palette.TextMuted))
+		case LoadError:
+			a.errorState("Could not load containers", a.containersErr.Get(), a.containersErrKind.Get() == docker.KindUnavailable, a.retry(pageContainers))
+		case LoadLoaded:
+			a.containerTable()
+		}
+	})
 }
 
 // filteredContainers returns the containers matching the filter box.
 func (a *App) filteredContainers() []container.Summary {
-	q := strings.ToLower(strings.TrimSpace(a.containerFilter))
+	q := strings.ToLower(strings.TrimSpace(a.containerFilter.Get()))
 	if q == "" {
-		return a.containers
+		return a.containers.Get()
 	}
-	out := make([]container.Summary, 0, len(a.containers))
-	for _, ct := range a.containers {
+	out := make([]container.Summary, 0, len(a.containers.Get()))
+	for _, ct := range a.containers.Get() {
 		if containerMatches(ct, q) {
 			out = append(out, ct)
 		}
@@ -76,29 +78,28 @@ func containerMatches(ct container.Summary, q string) bool {
 }
 
 // containerTable renders the loaded containers as a table.
-func (a *App) containerTable(c *ui.Context) {
-	t := c.Theme()
+func (a *App) containerTable() {
 	rows := a.filteredContainers()
-	label := plural(len(a.containers), "container", "containers")
-	if a.containerFilter != "" {
-		label = fmt.Sprintf("%d of %s", len(rows), plural(len(a.containers), "container", "containers"))
+	label := plural(len(a.containers.Get()), "container", "containers")
+	if a.containerFilter.Get() != "" {
+		label = fmt.Sprintf("%d of %s", len(rows), plural(len(a.containers.Get()), "container", "containers"))
 	}
-	ui.Text(c, label).FontSize(12.5).TextColor(t.TextMuted).Shrink(0)
+	ui.Text(label).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 
-	if len(a.containers) == 0 {
-		card := ui.Column(c).FillWidth().Shrink(0).Padding(16, 18).Gap(6).Radius(10).Background(t.Surface).Border(1, t.Border)
+	if len(a.containers.Get()) == 0 {
+		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(6), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 		card.Children(func() {
-			ui.Text(c, "No containers").FontSize(14).FontWeight(600)
-			ui.Text(c, "There are no containers on this Docker daemon. Create one with docker run, then press Refresh.").FontSize(12.5).TextColor(t.TextMuted)
+			ui.Text("No containers").Style(s.FontSize(14), s.FontWeight(600))
+			ui.Text("There are no containers on this Docker daemon. Create one with docker run, then press Refresh.").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 		})
 		return
 	}
 
 	if len(rows) == 0 {
-		card := ui.Column(c).FillWidth().Shrink(0).Padding(16, 18).Gap(8).Radius(10).Background(t.Surface).Border(1, t.Border)
+		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(8), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 		card.Children(func() {
-			ui.Text(c, "No containers match the filter.").FontSize(13)
-			ui.Button(c, "Clear filter").Height(24).Padding(2, 10).OnClick(func() { a.containerFilter = "" })
+			ui.Text("No containers match the filter.").Style(s.FontSize(13))
+			ui.Button("Clear filter").Style(s.Height(24), s.Padding(2, 10)).OnClick(func() { a.containerFilter.Set("") })
 		})
 		return
 	}
@@ -111,64 +112,61 @@ func (a *App) containerTable(c *ui.Context) {
 		{Title: "Ports", Width: 118},
 		{Title: "Actions", Width: 212, Fixed: true},
 	}
-	a.containerList.Key = func(i int) any { return rows[i].ID }
-	a.containerList.Label = func(i int) string { return "container " + displayContainerName(rows[i]) }
-	ui.Table(c, &a.containerList, cols, len(rows), func(row, col int) {
-		ct := rows[row]
+	ui.Table(rows, func(ct container.Summary) string { return ct.ID }, cols, func(ct container.Summary, col int) {
 		switch col {
 		case 0:
 			name := displayContainerName(ct)
-			ui.Button(c.Key("open:"+ct.ID), name).Height(24).Padding(1, 5).
-				Background(ui.Transparent).Border(0, ui.Transparent).FontWeight(600).
+			ui.Button(name).Key("open:"+ct.ID).Style(s.Height(24), s.Padding(1, 5), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.FontWeight(600)).
 				Label("Open " + name).Tooltip("Open " + name + ": details and logs").
 				OnClick(func() { a.openContainer(ct.ID, name) })
 		case 1:
-			ui.Text(c, ct.Image).FontSize(12.5).SingleLine().Ellipsis("…").Tooltip(ct.Image)
+			ui.Text(ct.Image).Style(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ct.Image)
 		case 2:
-			a.stateText(c, ct.State)
+			a.stateText(ct.State)
 		case 3:
-			ui.Text(c, ct.Status).FontSize(12).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Tooltip(ct.Status)
+			ui.Text(ct.Status).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ct.Status)
 		case 4:
 			ports := formatPorts(ct.Ports)
-			el := ui.Text(c, ports).FontSize(12).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			el := ui.Text(ports).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 			if ports != "—" {
 				el.Tooltip(ports)
 			}
 		case 5:
-			a.containerActionsCell(c, ct)
+			a.containerActionsCell(ct)
 		}
-	}).Grow(1)
+	}).Style(s.Grow(1))
 }
 
 // containerActionsCell builds the per-row action buttons. Only actions that
-// apply to the container's state are offered.
-func (a *App) containerActionsCell(c *ui.Context, ct container.Summary) {
-	t := c.Theme()
-	if pending := a.pending[ct.ID]; pending != "" {
-		ui.Text(c, pending+"…").FontSize(11.5).TextColor(t.TextMuted).SingleLine()
-		return
-	}
-	running := ct.State == container.StateRunning
-	id := ct.ID
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		if running {
-			a.smallActionButton(c, actionStop, "stop:"+id, false, func() { a.containerAction(id, actionStop) })
-			a.smallActionButton(c, actionRestart, "restart:"+id, false, func() { a.containerAction(id, actionRestart) })
-		} else {
-			a.smallActionButton(c, actionStart, "start:"+id, false, func() { a.containerAction(id, actionStart) })
+// apply to the container's state are offered. The cell is reactive so the
+// in-flight indicator appears and clears as pending changes.
+func (a *App) containerActionsCell(ct container.Summary) {
+	ui.Dynamic(func() {
+		if pending := a.pending.Get()[ct.ID]; pending != "" {
+			ui.Text(pending+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			return
 		}
-		name := displayContainerName(ct)
-		a.smallActionButton(c, actionRemove, "remove:"+id, true, func() { a.askRemoveContainer(id, name) })
+		running := ct.State == container.StateRunning
+		id := ct.ID
+		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+			if running {
+				a.smallActionButton(actionStop, "stop:"+id, false, func() { a.containerAction(id, actionStop) })
+				a.smallActionButton(actionRestart, "restart:"+id, false, func() { a.containerAction(id, actionRestart) })
+			} else {
+				a.smallActionButton(actionStart, "start:"+id, false, func() { a.containerAction(id, actionStart) })
+			}
+			name := displayContainerName(ct)
+			a.smallActionButton(actionRemove, "remove:"+id, true, func() { a.askRemoveContainer(id, name) })
+		})
 	})
 }
 
 // smallActionButton is a compact button for row actions. Danger colors the
 // label for destructive actions.
-func (a *App) smallActionButton(c *ui.Context, label, key string, danger bool, run func()) ui.Element {
-	t := c.Theme()
-	btn := ui.Button(c.Key(key), label).Height(24).Padding(1, 6).FontSize(11.5)
+func (a *App) smallActionButton(label, key string, danger bool, run func()) ui.Element {
+	btn := ui.Button(label).Key(key).Style(s.Height(24), s.Padding(1, 6), s.FontSize(11.5))
 	if danger {
-		btn.TextColor(t.Danger)
+		btn.Style(s.TextColor(s.Palette.Danger))
 	}
 	if run != nil {
 		btn.OnClick(run)
@@ -178,7 +176,7 @@ func (a *App) smallActionButton(c *ui.Context, label, key string, danger bool, r
 
 // containerByID returns the container with the given ID from the loaded list.
 func (a *App) containerByID(id string) (container.Summary, bool) {
-	for _, ct := range a.containers {
+	for _, ct := range a.containers.Get() {
 		if ct.ID == id {
 			return ct, true
 		}
@@ -197,28 +195,28 @@ func (a *App) containerDisplayName(id string) string {
 
 // askRemoveContainer opens a confirmation before removing a container.
 func (a *App) askRemoveContainer(id, name string) {
-	a.confirm = &Confirm{
+	a.confirm.Set(&Confirm{
 		Title:       fmt.Sprintf("Remove container %q?", name),
 		Body:        "This stops the container if it is running and permanently deletes it. Its volumes are kept.",
 		Buttons:     []string{"Cancel", "Remove"},
 		Destructive: true,
 		OnConfirm:   func() { a.containerAction(id, actionRemove) },
-	}
+	})
 }
 
 // containerAction runs Start, Stop, Restart or Remove off the UI thread and
 // refreshes the list (or the detail view) when it finishes.
 func (a *App) containerAction(id, verb string) {
-	if _, busy := a.pending[id]; busy {
+	if _, busy := a.pending.Get()[id]; busy {
 		return
 	}
 	name := a.containerDisplayName(id)
 	if a.engine == nil {
-		a.notice = notice{text: "Docker is not configured: no engine is available.", err: true}
+		a.notice.Set(notice{text: "Docker is not configured: no engine is available.", err: true})
 		return
 	}
-	a.pending[id] = gerund(verb)
-	a.notice = notice{}
+	updateMap(a.pending, func(m map[string]string) { m[id] = gerund(verb) })
+	a.notice.Set(notice{})
 	a.invalidate()
 
 	engine := a.engine
@@ -243,17 +241,17 @@ func (a *App) containerAction(id, verb string) {
 			if a.closed {
 				return
 			}
-			delete(a.pending, id)
+			updateMap(a.pending, func(m map[string]string) { delete(m, id) })
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice = notice{
+				a.notice.Set(notice{
 					text: fmt.Sprintf("Could not %s %s: %s", strings.ToLower(verb), name, docker.UserMessage(err)),
 					err:  true,
-				}
+				})
 			} else {
-				a.notice = notice{text: fmt.Sprintf("%s %s.", pastTense(verb), name)}
+				a.notice.Set(notice{text: fmt.Sprintf("%s %s.", pastTense(verb), name)})
 			}
-			if a.page == pageDetail && a.detail.ID == id {
+			if a.page.Get() == pageDetail && a.detail.ID.Get() == id {
 				if verb == actionRemove {
 					// The open container is gone; re-inspecting it would strand
 					// the user on a not-found error. Return to the list.

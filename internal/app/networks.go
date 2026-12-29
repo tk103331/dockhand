@@ -1,42 +1,44 @@
 package app
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/moby/moby/api/types/network"
 
 	"dockhand/internal/docker"
 )
 
 // networksView draws the network list.
-func (a *App) networksView(c *ui.Context) {
-	t := c.Theme()
-	a.listToolbar(c, "Networks", a.networksState == LoadLoading, a.RefreshNetworks)
+func (a *App) networksView() {
+	a.listToolbar("Networks", func() bool { return a.networksState.Get() == LoadLoading }, a.RefreshNetworks)
 
-	switch a.networksState {
-	case LoadIdle:
-		ui.Text(c, "Networks have not been loaded yet.").TextColor(t.TextMuted)
-	case LoadLoading:
-		ui.Text(c, "Loading networks…").TextColor(t.TextMuted)
-	case LoadError:
-		a.errorState(c, "Could not load networks", a.networksErr, a.networksErrKind == docker.KindUnavailable, a.retry(pageNetworks))
-	case LoadLoaded:
-		a.networkTable(c)
-	}
+	ui.Dynamic(func() {
+		switch a.networksState.Get() {
+		case LoadIdle:
+			ui.Text("Networks have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+		case LoadLoading:
+			ui.Text("Loading networks…").Style(s.TextColor(s.Palette.TextMuted))
+		case LoadError:
+			a.errorState("Could not load networks", a.networksErr.Get(), a.networksErrKind.Get() == docker.KindUnavailable, a.retry(pageNetworks))
+		case LoadLoaded:
+			a.networkTable()
+		}
+	})
 }
 
 // networkTable renders the loaded networks as a table.
-func (a *App) networkTable(c *ui.Context) {
-	t := c.Theme()
-	ui.Text(c, plural(len(a.networks), "network", "networks")).FontSize(12.5).TextColor(t.TextMuted).Shrink(0)
-	if len(a.networks) == 0 {
-		card := ui.Column(c).FillWidth().Shrink(0).Padding(16, 18).Gap(6).Radius(10).Background(t.Surface).Border(1, t.Border)
+func (a *App) networkTable() {
+	ui.Text(plural(len(a.networks.Get()), "network", "networks")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+	if len(a.networks.Get()) == 0 {
+		card := ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(16, 18), s.Gap(6), s.Radius(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 		card.Children(func() {
-			ui.Text(c, "No networks").FontSize(14).FontWeight(600)
-			ui.Text(c, "There are no networks on this Docker daemon.").FontSize(12.5).TextColor(t.TextMuted)
+			ui.Text("No networks").Style(s.FontSize(14), s.FontWeight(600))
+			ui.Text("There are no networks on this Docker daemon.").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 		})
 		return
 	}
 
-	rows := a.networks
+	rows := a.networks.Get()
 	cols := []ui.TableColumn{
 		{Title: "Name", MinWidth: 140},
 		{Title: "Driver", Width: 96},
@@ -44,19 +46,16 @@ func (a *App) networkTable(c *ui.Context) {
 		{Title: "ID", Width: 116},
 		{Title: "Created", Width: 172},
 	}
-	a.networkList.Key = func(i int) any { return rows[i].ID }
-	a.networkList.Label = func(i int) string { return "network " + rows[i].Name }
-	ui.Table(c, &a.networkList, cols, len(rows), func(row, col int) {
-		n := rows[row]
+	ui.Table(rows, func(n network.Summary) string { return n.ID }, cols, func(n network.Summary, col int) {
 		switch col {
 		case 0:
-			ui.Text(c, n.Name).FontSize(12.5).FontWeight(550).SingleLine().Ellipsis("…").Tooltip(n.Name)
+			ui.Text(n.Name).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true), s.Ellipsis("…")).Tooltip(n.Name)
 		case 1:
-			ui.Text(c, n.Driver).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			ui.Text(n.Driver).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 2:
-			ui.Text(c, n.Scope).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			ui.Text(n.Scope).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 3:
-			ui.Text(c, shortID(n.ID)).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(n.ID)
+			ui.Text(shortID(n.ID)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(n.ID)
 		case 4:
 			created := ""
 			if !n.Created.IsZero() {
@@ -64,7 +63,7 @@ func (a *App) networkTable(c *ui.Context) {
 			} else {
 				created = "—"
 			}
-			ui.Text(c, created).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			ui.Text(created).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		}
-	}).Grow(1)
+	}).Style(s.Grow(1))
 }

@@ -105,11 +105,11 @@ func TestSidebarFromDetailStopsLogs(t *testing.T) {
 	}
 	tt.Frame()
 	sched.runJob(1)
-	sched.waitFor(t, "inspect", func() bool { return a.detail.InspectState == LoadLoaded })
+	sched.waitFor(t, "inspect", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
 	sched.runJob(2) // log stream stays open on pr
 	tt.Frame()
-	if a.Page() != pageDetail || !a.detail.LogsStreaming {
-		t.Fatalf("detail not streaming: page=%q streaming=%v", a.Page(), a.detail.LogsStreaming)
+	if a.Page() != pageDetail || !a.detail.LogsStreaming.Get() {
+		t.Fatalf("detail not streaming: page=%q streaming=%v", a.Page(), a.detail.LogsStreaming.Get())
 	}
 
 	if err := tt.Click("Images"); err != nil {
@@ -121,7 +121,7 @@ func TestSidebarFromDetailStopsLogs(t *testing.T) {
 	}
 	sched.runJob(3) // images fetch enqueued by the sidebar click
 	sched.waitFor(t, "images", func() bool { return a.ImageState() == LoadLoaded })
-	if a.detail.LogsStreaming {
+	if a.detail.LogsStreaming.Get() {
 		t.Fatal("log stream still marked streaming after leaving detail")
 	}
 	// The log stream context was canceled when leaving the detail view.
@@ -177,7 +177,7 @@ func TestStatusBarConnectedShowsDockerVersion(t *testing.T) {
 			t.Errorf("missing %q; texts: %v", want, tt.Texts())
 		}
 	}
-	if a.daemonState != DaemonConnected || a.daemonVersion != "29.8.2" || a.daemonAPI != "1.56" {
+	if a.daemonState.Get() != DaemonConnected || a.daemonVersion.Get() != "29.8.2" || a.daemonAPI.Get() != "1.56" {
 		t.Fatalf("daemon state = %+v", a)
 	}
 }
@@ -197,23 +197,23 @@ func TestStatusBarConnectingThenConnectedThroughPost(t *testing.T) {
 	tt := ui.NewTester(a.view, 1040, 720)
 	a.RefreshStatus()
 	tt.Frame()
-	if a.daemonState != DaemonConnecting || !tt.HasText("Connecting…") {
-		t.Fatalf("state=%v texts=%v", a.daemonState, tt.Texts())
+	if a.daemonState.Get() != DaemonConnecting || !tt.HasText("Connecting…") {
+		t.Fatalf("state=%v texts=%v", a.daemonState.Get(), tt.Texts())
 	}
 	if len(sched.jobs) != 1 || len(sched.posts) != 0 {
 		t.Fatalf("jobs=%d posts=%d", len(sched.jobs), len(sched.posts))
 	}
 	sched.runJob(0)
-	if a.daemonState != DaemonConnecting {
-		t.Fatalf("state mutated off the UI thread: %v", a.daemonState)
+	if a.daemonState.Get() != DaemonConnecting {
+		t.Fatalf("state mutated off the UI thread: %v", a.daemonState.Get())
 	}
 	if len(sched.posts) != 1 {
 		t.Fatalf("posts=%d", len(sched.posts))
 	}
 	sched.runPosts()
 	tt.Frame()
-	if a.daemonState != DaemonConnected || !tt.HasText("Connected") || !tt.HasText("Docker 29.8.2 · API 1.56") {
-		t.Fatalf("after post: state=%v texts=%v", a.daemonState, tt.Texts())
+	if a.daemonState.Get() != DaemonConnected || !tt.HasText("Connected") || !tt.HasText("Docker 29.8.2 · API 1.56") {
+		t.Fatalf("after post: state=%v texts=%v", a.daemonState.Get(), tt.Texts())
 	}
 }
 
@@ -229,14 +229,14 @@ func TestStatusBarUnreachable(t *testing.T) {
 	tt := ui.NewTester(a.view, 1040, 720)
 	a.RefreshStatus()
 	tt.Frame()
-	if a.daemonState != DaemonUnreachable || !tt.HasText("Daemon unreachable") {
-		t.Fatalf("state=%v texts=%v", a.daemonState, tt.Texts())
+	if a.daemonState.Get() != DaemonUnreachable || !tt.HasText("Daemon unreachable") {
+		t.Fatalf("state=%v texts=%v", a.daemonState.Get(), tt.Texts())
 	}
 	if tt.HasText("Docker 29.8.2") || tt.HasText("Connected") {
 		t.Fatalf("unexpected connected texts: %v", tt.Texts())
 	}
-	if !strings.Contains(a.daemonErr, host) {
-		t.Fatalf("daemonErr = %q", a.daemonErr)
+	if !strings.Contains(a.daemonErr.Get(), host) {
+		t.Fatalf("daemonErr = %q", a.daemonErr.Get())
 	}
 }
 
@@ -245,8 +245,8 @@ func TestNilEngineStatusIsUnreachable(t *testing.T) {
 	tt := ui.NewTester(a.view, 1040, 720)
 	a.RefreshStatus()
 	tt.Frame()
-	if a.daemonState != DaemonUnreachable || !tt.HasText("Daemon unreachable") {
-		t.Fatalf("state=%v texts=%v", a.daemonState, tt.Texts())
+	if a.daemonState.Get() != DaemonUnreachable || !tt.HasText("Daemon unreachable") {
+		t.Fatalf("state=%v texts=%v", a.daemonState.Get(), tt.Texts())
 	}
 	if a.Host() != "" {
 		t.Fatalf("Host() = %q", a.Host())

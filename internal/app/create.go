@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"dockhand/internal/docker"
@@ -17,20 +18,32 @@ const createTimeout = 60 * time.Second
 
 // openCreateForm opens the Run container dialog with a fresh form. Advancing
 // createGen invalidates any create still in flight, so a request that started
-// under a previous form cannot complete into the freshly opened one.
+// under a previous form cannot complete into the freshly opened one. The
+// signals are reset in place, not replaced: the retained view built the
+// dialog once and bound its inputs to these very signal instances, so a
+// wholesale replacement would leave it watching signals nothing writes.
 func (a *App) openCreateForm() {
 	a.createGen++
-	a.create = createForm{Open: true, AutoStart: true}
+	f := &a.create
+	f.Image.Set("")
+	f.Name.Set("")
+	f.Command.Set("")
+	f.Env.Set("")
+	f.Ports.Set("")
+	f.AutoStart.Set(true)
+	f.Running.Set(false)
+	f.Err.Set("")
+	f.Open.Set(true)
 	a.invalidate()
 }
 
 // closeCreateForm dismisses the dialog unless a create is in flight.
 func (a *App) closeCreateForm() {
-	if a.create.Running {
+	if a.create.Running.Get() {
 		return
 	}
-	a.create.Open = false
-	a.create.Err = ""
+	a.create.Open.Set(false)
+	a.create.Err.Set("")
 	a.invalidate()
 }
 
@@ -107,52 +120,52 @@ func parsePortLine(line string) (docker.PortSpec, error) {
 // dialog.
 func (a *App) createContainer() {
 	f := &a.create
-	if f.Running {
+	if f.Running.Get() {
 		return
 	}
-	f.Err = ""
-	image := strings.TrimSpace(f.Image)
+	f.Err.Set("")
+	image := strings.TrimSpace(f.Image.Get())
 	if image == "" {
-		f.Err = "An image is required."
+		f.Err.Set("An image is required.")
 		a.invalidate()
 		return
 	}
-	env, err := parseEnvLines(f.Env)
+	env, err := parseEnvLines(f.Env.Get())
 	if err != nil {
-		f.Err = err.Error()
+		f.Err.Set(err.Error())
 		a.invalidate()
 		return
 	}
-	ports, err := parsePortLines(f.Ports)
+	ports, err := parsePortLines(f.Ports.Get())
 	if err != nil {
-		f.Err = err.Error()
+		f.Err.Set(err.Error())
 		a.invalidate()
 		return
 	}
-	command, err := splitCommand(f.Command)
+	command, err := splitCommand(f.Command.Get())
 	if err != nil {
-		f.Err = err.Error()
+		f.Err.Set(err.Error())
 		a.invalidate()
 		return
 	}
 	if a.engine == nil {
-		f.Err = "Docker is not configured: no engine is available."
+		f.Err.Set("Docker is not configured: no engine is available.")
 		a.invalidate()
 		return
 	}
-	name := strings.TrimSpace(f.Name)
+	name := strings.TrimSpace(f.Name.Get())
 	spec := docker.ContainerSpec{
 		Image:     image,
 		Name:      name,
 		Command:   command,
 		Env:       env,
 		Ports:     ports,
-		AutoStart: f.AutoStart,
+		AutoStart: f.AutoStart.Get(),
 	}
 	a.createGen++
 	gen := a.createGen
-	f.Running = true
-	f.Err = ""
+	f.Running.Set(true)
+	f.Err.Set("")
 	a.invalidate()
 
 	engine := a.engine
@@ -165,14 +178,19 @@ func (a *App) createContainer() {
 				return
 			}
 			ff := &a.create
-			ff.Running = false
+			ff.Running.Set(false)
 			if err != nil {
-				ff.Err = docker.UserMessage(err)
+				ff.Err.Set(docker.UserMessage(err))
 				a.noteDaemonError(err)
 				return
 			}
-			ff.Open = false
-			ff.Image, ff.Name, ff.Command, ff.Env, ff.Ports, ff.Err = "", "", "", "", "", ""
+			ff.Open.Set(false)
+			ff.Image.Set("")
+			ff.Name.Set("")
+			ff.Command.Set("")
+			ff.Env.Set("")
+			ff.Ports.Set("")
+			ff.Err.Set("")
 			a.RefreshContainers()
 			a.openContainer(res.ID, name)
 			title := name
@@ -182,81 +200,85 @@ func (a *App) createContainer() {
 			if res.StartErr != nil {
 				// The container exists but could not be started: keep it, refresh
 				// the list and open its detail page, where Start is offered.
-				a.notice = notice{
+				a.notice.Set(notice{
 					err:  true,
 					text: "Created container " + title + ", but it could not be started: " + docker.UserMessage(res.StartErr),
-				}
+				})
 				return
 			}
-			a.notice = notice{text: "Created container " + title + "."}
+			a.notice.Set(notice{text: "Created container " + title + "."})
 		})
 	})
 }
 
 // createDialog draws the Run container modal while create.Open is true.
-func (a *App) createDialog(c *ui.Context) {
+func (a *App) createDialog() {
 	f := &a.create
-	if !f.Open {
-		return
-	}
-	t := c.Theme()
-	modal := ui.Modal(c, &f.Open, func() {
-		ui.Column(c).Width(440).Gap(8).Children(func() {
-			ui.Text(c, "Run container").FontSize(16).FontWeight(650).SingleLine()
+	ui.Dialog(f.Open, func(panel ui.Element) {
+		panel.Style(style.Width(440))
+		ui.Column().Style(style.Gap(8)).Children(func() {
+			ui.Text("Run container").Style(style.FontSize(16), style.FontWeight(650), style.SingleLine(true))
 
-			createField(c, "Image", func() {
-				ui.TextInput(c.Key("create-image"), &f.Image).
-					Placeholder("e.g. alpine:latest").Label("Image").AutoFocus().FillWidth().Disabled(f.Running)
+			createField("Image", func() {
+				ui.TextInput(f.Image).
+					Placeholder("e.g. alpine:latest").Key("create-image").
+					Label("Image").AutoFocus().Style(style.Width(style.Fill)).Disabled(f.Running)
 			})
-			createField(c, "Name (optional)", func() {
-				ui.TextInput(c.Key("create-name"), &f.Name).
-					Placeholder("Leave empty for a generated name").Label("Name (optional)").FillWidth().Disabled(f.Running)
+			createField("Name (optional)", func() {
+				ui.TextInput(f.Name).
+					Placeholder("Leave empty for a generated name").Key("create-name").
+					Label("Name (optional)").Style(style.Width(style.Fill)).Disabled(f.Running)
 			})
-			createField(c, "Command", func() {
-				ui.TextInput(c.Key("create-command"), &f.Command).
-					Placeholder("Arguments passed to the image entrypoint").Label("Command").FillWidth().Disabled(f.Running)
+			createField("Command", func() {
+				ui.TextInput(f.Command).
+					Placeholder("Arguments passed to the image entrypoint").Key("create-command").
+					Label("Command").Style(style.Width(style.Fill)).Disabled(f.Running)
 			})
-			createField(c, "Environment variables", func() {
-				ui.TextArea(c.Key("create-env"), &f.Env).
-					Placeholder("KEY=value, one per line").Label("Environment variables").Height(56).FillWidth().Disabled(f.Running)
+			createField("Environment variables", func() {
+				ui.TextArea(f.Env).
+					Placeholder("KEY=value, one per line").Key("create-env").
+					Label("Environment variables").Style(style.Height(56), style.Width(style.Fill)).Disabled(f.Running)
 			})
-			createField(c, "Port mappings", func() {
-				ui.TextArea(c.Key("create-ports"), &f.Ports).
-					Placeholder("host:container, one per line (e.g. 8080:80)").Label("Port mappings").Height(56).FillWidth().Disabled(f.Running)
+			createField("Port mappings", func() {
+				ui.TextArea(f.Ports).
+					Placeholder("host:container, one per line (e.g. 8080:80)").Key("create-ports").
+					Label("Port mappings").Style(style.Height(56), style.Width(style.Fill)).Disabled(f.Running)
 			})
-			ui.Checkbox(c.Key("create-autostart"), &f.AutoStart, "Auto-start").Disabled(f.Running)
+			ui.Checkbox(f.AutoStart, "Auto-start").Key("create-autostart").Disabled(f.Running)
 
-			if f.Err != "" {
-				ui.Text(c, f.Err).FontSize(12).TextColor(t.Danger).FillWidth().LineHeight(1.35)
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Children(func() {
-				if f.Running {
-					ui.Spinner(c).Size(13, 13)
-					ui.Text(c, "Creating…").FontSize(12).TextColor(t.TextMuted).SingleLine()
-				}
-				cancel := ui.Button(c.Key("create-cancel"), "Cancel")
+			ui.Show(func() bool { return f.Err.Get() != "" }, func() {
+				ui.Text(f.Err).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Show(f.Running, func() {
+					ui.Spinner().Style(style.Width(13), style.Height(13))
+					ui.Text("Creating…").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+				})
+				cancel := ui.Button("Cancel").Key("create-cancel")
 				cancel.Disabled(f.Running)
 				cancel.OnClick(a.closeCreateForm)
-				create := ui.PrimaryButton(c.Key("create-submit"), "Create container")
+				create := ui.PrimaryButton("Create container").Key("create-submit")
 				create.Disabled(f.Running)
 				create.OnClick(a.createContainer)
 			})
 		})
 	})
-	if modal.Dismissed() && f.Running {
-		// Escape or a click outside must not dismiss the form while a create is
-		// in flight: the result needs somewhere to land and a reopened form
-		// would permit an overlapping create.
-		f.Open = true
-	}
+	// Escape or a click outside must not dismiss the form while a create is
+	// in flight: the result needs somewhere to land and a reopened form would
+	// permit an overlapping create. Refuse the dismissal by setting the open
+	// signal back, which the dialog honors.
+	ui.Watch(func() bool { return f.Running.Get() && !f.Open.Get() }, func(dismissed, _ bool) {
+		if dismissed {
+			f.Open.Set(true)
+		}
+	})
 }
 
 // createField is one labeled field of the Run container form: the caption is
 // the visible label and the control carries the same accessible name.
-func createField(c *ui.Context, label string, build func()) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
-		ui.Text(c, label+":").FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+func createField(label string, build func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		ui.Text(label+":").Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 		build()
 	})
 }

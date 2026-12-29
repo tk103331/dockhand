@@ -105,14 +105,14 @@ func TestImagesFilterBox(t *testing.T) {
 	if !tt.HasText("1 of 3 images") || !tt.HasText("stable") || tt.HasText("<none>") {
 		t.Fatalf("filtered texts: %v", tt.Texts())
 	}
-	a.imageFilter = "zzz-no-match"
+	a.imageFilter.Set("zzz-no-match")
 	tt.Frame()
 	if !tt.HasText("No images match the filter.") || !tt.HasText("Clear filter") {
 		t.Fatalf("no-match texts: %v", tt.Texts())
 	}
 	click(t, tt, "Clear filter")
-	if a.imageFilter != "" || !tt.HasText("3 images") {
-		t.Fatalf("clear filter: %q texts=%v", a.imageFilter, tt.Texts())
+	if a.imageFilter.Get() != "" || !tt.HasText("3 images") {
+		t.Fatalf("clear filter: %q texts=%v", a.imageFilter.Get(), tt.Texts())
 	}
 }
 
@@ -175,23 +175,23 @@ func TestImageRemoveAsksForConfirmation(t *testing.T) {
 	}
 	a, tt := singleImageApp(t, engine)
 	click(t, tt, "Remove")
-	if a.confirm == nil || !tt.HasText(`Remove image "nginx:latest"?`) || !tt.HasText("Cancel") {
-		t.Fatalf("confirmation not shown: confirm=%v texts=%v", a.confirm != nil, tt.Texts())
+	if a.confirm.Get() == nil || !tt.HasText(`Remove image "nginx:latest"?`) || !tt.HasText("Cancel") {
+		t.Fatalf("confirmation not shown: confirm=%v texts=%v", a.confirm.Get() != nil, tt.Texts())
 	}
 	if removed {
 		t.Fatal("RemoveImage called before confirmation")
 	}
 	click(t, tt, "Cancel")
-	if a.confirm != nil || removed {
-		t.Fatalf("after Cancel: confirm=%v removed=%v", a.confirm != nil, removed)
+	if a.confirm.Get() != nil || removed {
+		t.Fatalf("after Cancel: confirm=%v removed=%v", a.confirm.Get() != nil, removed)
 	}
 	click(t, tt, "Remove")
 	click(t, tt, "Remove")
 	if !removed || gotRef != "nginx:latest" || gotOpts.Force || gotOpts.PruneChildren {
 		t.Fatalf("RemoveImage(ref=%q, opts=%+v)", gotRef, gotOpts)
 	}
-	if a.confirm != nil || a.notice.text != "Removed image nginx:latest." || !tt.HasText("Removed image nginx:latest.") {
-		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	if a.confirm.Get() != nil || a.notice.Get().text != "Removed image nginx:latest." || !tt.HasText("Removed image nginx:latest.") {
+		t.Fatalf("notice = %+v texts=%v", a.notice.Get(), tt.Texts())
 	}
 	if a.ImageState() != LoadLoaded {
 		t.Fatalf("images not refreshed: %v", a.ImageState())
@@ -209,8 +209,8 @@ func TestImageRemoveErrorNotice(t *testing.T) {
 	click(t, tt, "Remove")
 	click(t, tt, "Remove")
 	want := "Could not remove image nginx:latest: Docker refused the request: image is being used by running container web"
-	if !a.notice.err || a.notice.text != want || !tt.HasText(want) {
-		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	if !a.notice.Get().err || a.notice.Get().text != want || !tt.HasText(want) {
+		t.Fatalf("notice = %+v texts=%v", a.notice.Get(), tt.Texts())
 	}
 }
 
@@ -225,7 +225,7 @@ func TestImagePruneAsksForConfirmation(t *testing.T) {
 	}
 	a, tt := singleImageApp(t, engine)
 	click(t, tt, "Prune")
-	if a.confirm == nil || !tt.HasText("Prune unused images?") {
+	if a.confirm.Get() == nil || !tt.HasText("Prune unused images?") {
 		t.Fatalf("prune confirmation not shown: %v", tt.Texts())
 	}
 	if pruned != 0 {
@@ -236,11 +236,11 @@ func TestImagePruneAsksForConfirmation(t *testing.T) {
 		t.Fatalf("PruneImages calls = %d", pruned)
 	}
 	want := "Pruned 2 images, reclaimed 2.0 kB."
-	if a.notice.err || a.notice.text != want || !tt.HasText(want) {
-		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	if a.notice.Get().err || a.notice.Get().text != want || !tt.HasText(want) {
+		t.Fatalf("notice = %+v texts=%v", a.notice.Get(), tt.Texts())
 	}
-	if a.pruning || a.ImageState() != LoadLoaded {
-		t.Fatalf("after prune: pruning=%v state=%v", a.pruning, a.ImageState())
+	if a.pruning.Get() || a.ImageState() != LoadLoaded {
+		t.Fatalf("after prune: pruning=%v state=%v", a.pruning.Get(), a.ImageState())
 	}
 }
 
@@ -258,16 +258,16 @@ func TestImagePruneNothingToDoAndError(t *testing.T) {
 	a, tt := singleImageApp(t, engine)
 	a.pruneImages()
 	tt.Frame()
-	if a.notice.text != "No unused images to prune." {
-		t.Fatalf("notice = %+v", a.notice)
+	if a.notice.Get().text != "No unused images to prune." {
+		t.Fatalf("notice = %+v", a.notice.Get())
 	}
 	fail = true
 	a.pruneImages()
 	tt.Frame()
-	if !a.notice.err || !strings.Contains(a.notice.text, "Could not prune images: The Docker daemon reported an error: disk busy") {
-		t.Fatalf("notice = %+v", a.notice)
+	if !a.notice.Get().err || !strings.Contains(a.notice.Get().text, "Could not prune images: The Docker daemon reported an error: disk busy") {
+		t.Fatalf("notice = %+v", a.notice.Get())
 	}
-	if a.pruning {
+	if a.pruning.Get() {
 		t.Fatal("pruning flag stuck")
 	}
 }

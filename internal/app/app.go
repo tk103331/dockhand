@@ -90,31 +90,55 @@ type notice struct {
 }
 
 // detailState is the container detail view: inspect summary and log stream.
+// Every field the view reads is a signal so that, when a background fetch
+// posts its result on the UI thread and sets one, the bound element updates.
+// The plain fields (sequences and cancel funcs) are internal bookkeeping.
 type detailState struct {
-	ID   string
-	Name string // display name, no leading slash
-	Tty  bool   // set once Inspect loaded; decides whether logs are multiplexed
+	ID   *ui.Signal[string]
+	Name *ui.Signal[string]
+	Tty  *ui.Signal[bool] // set once Inspect loaded; decides whether logs are multiplexed
 
-	Inspect        container.InspectResponse
-	InspectState   LoadState
-	InspectErr     string
-	InspectErrKind docker.Kind
+	Inspect        *ui.Signal[container.InspectResponse]
+	InspectState   *ui.Signal[LoadState]
+	InspectErr     *ui.Signal[string]
+	InspectErrKind *ui.Signal[docker.Kind]
 	InspectSeq     int
 
-	Logs          []string // at most maxLogLines, oldest first
-	LogsBase      int      // count of lines dropped from the front; Logs[i] has key LogsBase+i
-	LogsState     LoadState
-	LogsErr       string
+	Logs          *ui.Signal[[]string] // at most maxLogLines, oldest first
+	LogsBase      *ui.Signal[int]      // count of lines dropped from the front; Logs[i] has key LogsBase+i
+	LogsState     *ui.Signal[LoadState]
+	LogsErr       *ui.Signal[string]
 	LogsSeq       int
-	LogsTail      string // number of lines from the end, as the daemon's tail parameter
-	LogsFollow    bool   // stream with Follow when true, fetch once when false
-	LogsStreaming bool
-	LogsList      ui.ListState
+	LogsTail      *ui.Signal[string] // number of lines from the end, as the daemon's tail parameter
+	LogsFollow    *ui.Signal[bool]   // stream with Follow when true, fetch once when false
+	LogsStreaming *ui.Signal[bool]
 	logsCancel    context.CancelFunc
 
 	// Stats and one-shot exec state while the detail page is open.
 	stats statsState
 	exec  execState
+}
+
+// newDetailState builds the signal fields of a fresh detail view.
+func newDetailState() detailState {
+	return detailState{
+		ID:             ui.NewSignal(""),
+		Name:           ui.NewSignal(""),
+		Tty:            ui.NewSignal(false),
+		Inspect:        ui.NewSignalFunc(container.InspectResponse{}, nil),
+		InspectState:   ui.NewSignal(LoadIdle),
+		InspectErr:     ui.NewSignal(""),
+		InspectErrKind: ui.NewSignal(docker.Kind("")),
+		Logs:           ui.NewSignalFunc([]string(nil), nil),
+		LogsBase:       ui.NewSignal(0),
+		LogsState:      ui.NewSignal(LoadIdle),
+		LogsErr:        ui.NewSignal(""),
+		LogsTail:       ui.NewSignal(defaultLogTail),
+		LogsFollow:     ui.NewSignal(true),
+		LogsStreaming:  ui.NewSignal(false),
+		stats:          newStatsState(),
+		exec:           newExecState(),
+	}
 }
 
 // eventEntry is one row of the events view, numbered so its list key stays
@@ -124,24 +148,43 @@ type eventEntry struct {
 	ev  docker.Event
 }
 
-// createForm is the state of the Run container dialog.
+// createForm is the state of the Run container dialog. Its fields are signals
+// so the dialog's inputs bind to them directly and so the dialog re-renders
+// when a create finishes.
 type createForm struct {
-	Open      bool
-	Image     string
-	Name      string
-	Command   string
-	Env       string // one KEY=value per line
-	Ports     string // one host:container mapping per line
-	AutoStart bool
-	Running   bool
-	Err       string
+	Open      *ui.Signal[bool]
+	Image     *ui.Signal[string]
+	Name      *ui.Signal[string]
+	Command   *ui.Signal[string]
+	Env       *ui.Signal[string] // one KEY=value per line
+	Ports     *ui.Signal[string] // one host:container mapping per line
+	AutoStart *ui.Signal[bool]
+	Running   *ui.Signal[bool]
+	Err       *ui.Signal[string]
+}
+
+// newCreateForm builds the signal fields of a fresh Run container form.
+func newCreateForm() createForm {
+	return createForm{
+		Open:      ui.NewSignal(false),
+		Image:     ui.NewSignal(""),
+		Name:      ui.NewSignal(""),
+		Command:   ui.NewSignal(""),
+		Env:       ui.NewSignal(""),
+		Ports:     ui.NewSignal(""),
+		AutoStart: ui.NewSignal(true),
+		Running:   ui.NewSignal(false),
+		Err:       ui.NewSignal(""),
+	}
 }
 
 // App is the window's state and view.
 //
-// State is written on the UI thread only: background fetches publish their
-// results through post, which hops onto the UI thread (Window.Update) and
-// discards results that arrive after a newer request or after the window closed.
+// State that the view renders is held in signals, written on the UI thread
+// only: background fetches publish their results through post, which hops onto
+// the UI thread (Window.Update) and discards results that arrive after a newer
+// request or after the window closed. Setting a signal wakes the window so the
+// bound elements update; plain fields are internal bookkeeping.
 type App struct {
 	engine    docker.Engine
 	version   string
@@ -154,81 +197,81 @@ type App struct {
 	win    *mygo.Window
 	closed bool
 
-	page    Page
-	confirm *Confirm
-	notice  notice
+	page *ui.Signal[Page]
+	// sidebarSel is the sidebar's selected value, kept in sync with page. The
+	// sidebar's items are string page values, so it needs its own string
+	// signal; pageDetail ("detail") matches no item, which is what lets a click
+	// on "Containers" navigate back from the detail view.
+	sidebarSel *ui.Signal[string]
+	confirm    *ui.Signal[*Confirm]
+	notice     *ui.Signal[notice]
 
 	// Daemon connection state.
-	daemonState   DaemonState
-	daemonVersion string
-	daemonAPI     string
-	daemonErr     string
+	daemonState   *ui.Signal[DaemonState]
+	daemonVersion *ui.Signal[string]
+	daemonAPI     *ui.Signal[string]
+	daemonErr     *ui.Signal[string]
 	daemonSeq     int
 
 	// Containers state.
-	containers        []container.Summary
-	containersState   LoadState
-	containersErr     string
-	containersErrKind docker.Kind
+	containers        *ui.Signal[[]container.Summary]
+	containersState   *ui.Signal[LoadState]
+	containersErr     *ui.Signal[string]
+	containersErrKind *ui.Signal[docker.Kind]
 	containersSeq     int
 	containersBusy    bool
-	containerFilter   string
-	containerList     ui.ListState
-	pending           map[string]string // container ID -> action in flight
+	containerFilter   *ui.Signal[string]
+	pending           *ui.Signal[map[string]string] // container ID -> action in flight
 
 	// Images state.
-	images        []image.Summary
-	imagesState   LoadState
-	imagesErr     string
-	imagesErrKind docker.Kind
+	images        *ui.Signal[[]image.Summary]
+	imagesState   *ui.Signal[LoadState]
+	imagesErr     *ui.Signal[string]
+	imagesErrKind *ui.Signal[docker.Kind]
 	imagesSeq     int
 	imagesBusy    bool
-	imageFilter   string
-	imageList     ui.ListState
-	pendingImg    map[string]string // image reference -> action in flight
-	pruning       bool
+	imageFilter   *ui.Signal[string]
+	pendingImg    *ui.Signal[map[string]string] // image reference -> action in flight
+	pruning       *ui.Signal[bool]
 
 	// Volumes state.
-	volumes        []volume.Volume
-	volumesState   LoadState
-	volumesErr     string
-	volumesErrKind docker.Kind
+	volumes        *ui.Signal[[]volume.Volume]
+	volumesState   *ui.Signal[LoadState]
+	volumesErr     *ui.Signal[string]
+	volumesErrKind *ui.Signal[docker.Kind]
 	volumesSeq     int
-	volumeFilter   string
-	volumeList     ui.ListState
-	pendingVolumes map[string]string // volume name -> action in flight
+	volumeFilter   *ui.Signal[string]
+	pendingVolumes *ui.Signal[map[string]string] // volume name -> action in flight
 
 	// Networks state.
-	networks        []network.Summary
-	networksState   LoadState
-	networksErr     string
-	networksErrKind docker.Kind
+	networks        *ui.Signal[[]network.Summary]
+	networksState   *ui.Signal[LoadState]
+	networksErr     *ui.Signal[string]
+	networksErrKind *ui.Signal[docker.Kind]
 	networksSeq     int
-	networkList     ui.ListState
 
 	// Container detail state.
 	detail    detailState
 	detailGen int // monotonically increasing; invalidates in-flight detail work on reopen/close
 
 	// Events view state.
-	events          []eventEntry // newest first, at most maxEvents
+	events          *ui.Signal[[]eventEntry] // newest first, at most maxEvents
 	eventsNextID    int
-	eventsState     LoadState
-	eventsErr       string
-	eventsErrKind   docker.Kind
-	eventsPaused    bool
-	eventsStreaming bool
+	eventsState     *ui.Signal[LoadState]
+	eventsErr       *ui.Signal[string]
+	eventsErrKind   *ui.Signal[docker.Kind]
+	eventsPaused    *ui.Signal[bool]
+	eventsStreaming *ui.Signal[bool]
 	eventsSeq       int
 	eventsCancel    context.CancelFunc
-	eventsList      ui.ListState
 
 	// Image pull state.
-	pullRef       string
-	pullActiveRef string
-	pullRunning   bool
-	pullProgress  float64
-	pullStatus    []string // last few progress lines, oldest first
-	pullErr       string
+	pullRef       *ui.Signal[string]
+	pullActiveRef *ui.Signal[string]
+	pullRunning   *ui.Signal[bool]
+	pullProgress  *ui.Signal[float64]
+	pullStatus    *ui.Signal[[]string] // last few progress lines, oldest first
+	pullErr       *ui.Signal[string]
 	pullSeq       int
 	pullCancel    context.CancelFunc
 
@@ -237,7 +280,7 @@ type App struct {
 	createGen int // monotonically increasing; survives form resets so a stale create is dropped
 
 	// Auto-refresh state.
-	autoRefresh     bool
+	autoRefresh     *ui.Signal[bool]
 	refreshInterval time.Duration
 	refreshCancel   context.CancelFunc
 	statsInterval   time.Duration
@@ -250,18 +293,59 @@ func New(opts Options) *App {
 		timeout = docker.DefaultTimeout
 	}
 	return &App{
-		engine:         opts.Engine,
-		version:        opts.Version,
-		icon:           opts.Icon,
-		runtimeOS:      opts.RuntimeOS,
-		asyncFn:        opts.Async,
-		postFn:         opts.Post,
-		timeout:        timeout,
-		page:           pageContainers,
-		autoRefresh:    true,
-		pending:        map[string]string{},
-		pendingImg:     map[string]string{},
-		pendingVolumes: map[string]string{},
+		engine:            opts.Engine,
+		version:           opts.Version,
+		icon:              opts.Icon,
+		runtimeOS:         opts.RuntimeOS,
+		asyncFn:           opts.Async,
+		postFn:            opts.Post,
+		timeout:           timeout,
+		page:              ui.NewSignal(pageContainers),
+		sidebarSel:        ui.NewSignal(string(pageContainers)),
+		confirm:           ui.NewSignal[*Confirm](nil),
+		notice:            ui.NewSignal(notice{}),
+		daemonState:       ui.NewSignal(DaemonConnecting),
+		daemonVersion:     ui.NewSignal(""),
+		daemonAPI:         ui.NewSignal(""),
+		daemonErr:         ui.NewSignal(""),
+		containers:        ui.NewSignalFunc([]container.Summary(nil), nil),
+		containersState:   ui.NewSignal(LoadIdle),
+		containersErr:     ui.NewSignal(""),
+		containersErrKind: ui.NewSignal(docker.Kind("")),
+		containerFilter:   ui.NewSignal(""),
+		pending:           ui.NewSignalFunc(map[string]string{}, nil),
+		images:            ui.NewSignalFunc([]image.Summary(nil), nil),
+		imagesState:       ui.NewSignal(LoadIdle),
+		imagesErr:         ui.NewSignal(""),
+		imagesErrKind:     ui.NewSignal(docker.Kind("")),
+		imageFilter:       ui.NewSignal(""),
+		pendingImg:        ui.NewSignalFunc(map[string]string{}, nil),
+		pruning:           ui.NewSignal(false),
+		volumes:           ui.NewSignalFunc([]volume.Volume(nil), nil),
+		volumesState:      ui.NewSignal(LoadIdle),
+		volumesErr:        ui.NewSignal(""),
+		volumesErrKind:    ui.NewSignal(docker.Kind("")),
+		volumeFilter:      ui.NewSignal(""),
+		pendingVolumes:    ui.NewSignalFunc(map[string]string{}, nil),
+		networks:          ui.NewSignalFunc([]network.Summary(nil), nil),
+		networksState:     ui.NewSignal(LoadIdle),
+		networksErr:       ui.NewSignal(""),
+		networksErrKind:   ui.NewSignal(docker.Kind("")),
+		detail:            newDetailState(),
+		events:            ui.NewSignalFunc([]eventEntry(nil), nil),
+		eventsState:       ui.NewSignal(LoadIdle),
+		eventsErr:         ui.NewSignal(""),
+		eventsErrKind:     ui.NewSignal(docker.Kind("")),
+		eventsPaused:      ui.NewSignal(false),
+		eventsStreaming:   ui.NewSignal(false),
+		pullRef:           ui.NewSignal(""),
+		pullActiveRef:     ui.NewSignal(""),
+		pullRunning:       ui.NewSignal(false),
+		pullProgress:      ui.NewSignal(-1.0),
+		pullStatus:        ui.NewSignalFunc([]string(nil), nil),
+		pullErr:           ui.NewSignal(""),
+		create:            newCreateForm(),
+		autoRefresh:       ui.NewSignal(true),
 	}
 }
 
@@ -274,43 +358,43 @@ func (a *App) Host() string {
 }
 
 // ContainersState returns where the container list is in its lifecycle.
-func (a *App) ContainersState() LoadState { return a.containersState }
+func (a *App) ContainersState() LoadState { return a.containersState.Get() }
 
 // ContainersError returns the user-presentable error of the last failed refresh.
-func (a *App) ContainersError() string { return a.containersErr }
+func (a *App) ContainersError() string { return a.containersErr.Get() }
 
 // Containers returns the loaded containers (do not mutate the slice).
-func (a *App) Containers() []container.Summary { return a.containers }
+func (a *App) Containers() []container.Summary { return a.containers.Get() }
 
 // ImageState returns where the image list is in its lifecycle.
-func (a *App) ImageState() LoadState { return a.imagesState }
+func (a *App) ImageState() LoadState { return a.imagesState.Get() }
 
 // ImageError returns the user-presentable error of the last failed image refresh.
-func (a *App) ImageError() string { return a.imagesErr }
+func (a *App) ImageError() string { return a.imagesErr.Get() }
 
 // Images returns the loaded images (do not mutate the slice).
-func (a *App) Images() []image.Summary { return a.images }
+func (a *App) Images() []image.Summary { return a.images.Get() }
 
 // VolumeState returns where the volume list is in its lifecycle.
-func (a *App) VolumeState() LoadState { return a.volumesState }
+func (a *App) VolumeState() LoadState { return a.volumesState.Get() }
 
 // VolumeError returns the user-presentable error of the last failed volume refresh.
-func (a *App) VolumeError() string { return a.volumesErr }
+func (a *App) VolumeError() string { return a.volumesErr.Get() }
 
 // Volumes returns the loaded volumes (do not mutate the slice).
-func (a *App) Volumes() []volume.Volume { return a.volumes }
+func (a *App) Volumes() []volume.Volume { return a.volumes.Get() }
 
 // NetworkState returns where the network list is in its lifecycle.
-func (a *App) NetworkState() LoadState { return a.networksState }
+func (a *App) NetworkState() LoadState { return a.networksState.Get() }
 
 // NetworkError returns the user-presentable error of the last failed network refresh.
-func (a *App) NetworkError() string { return a.networksErr }
+func (a *App) NetworkError() string { return a.networksErr.Get() }
 
 // Networks returns the loaded networks (do not mutate the slice).
-func (a *App) Networks() []network.Summary { return a.networks }
+func (a *App) Networks() []network.Summary { return a.networks.Get() }
 
 // Page returns the view currently shown.
-func (a *App) Page() Page { return a.page }
+func (a *App) Page() Page { return a.page.Get() }
 
 // OpenWindow opens the main window and starts loading the daemon status and
 // the container list. Call it from mygo.App.WhenReady on the UI thread.
@@ -342,16 +426,17 @@ func (a *App) RefreshStatus() {
 	a.daemonSeq++
 	seq := a.daemonSeq
 	if a.engine == nil {
-		a.daemonState = DaemonUnreachable
-		a.daemonErr = "Docker is not configured: no engine is available."
-		a.daemonVersion, a.daemonAPI = "", ""
+		a.daemonState.Set(DaemonUnreachable)
+		a.daemonErr.Set("Docker is not configured: no engine is available.")
+		a.daemonVersion.Set("")
+		a.daemonAPI.Set("")
 		a.invalidate()
 		return
 	}
-	if a.daemonState != DaemonConnected {
-		a.daemonState = DaemonConnecting
+	if a.daemonState.Get() != DaemonConnected {
+		a.daemonState.Set(DaemonConnecting)
 	}
-	a.daemonErr = ""
+	a.daemonErr.Set("")
 	a.invalidate()
 
 	engine := a.engine
@@ -370,16 +455,16 @@ func (a *App) RefreshStatus() {
 				return
 			}
 			if pingErr != nil {
-				a.daemonState = DaemonUnreachable
-				a.daemonErr = docker.UserMessage(pingErr)
+				a.daemonState.Set(DaemonUnreachable)
+				a.daemonErr.Set(docker.UserMessage(pingErr))
 				return
 			}
-			a.daemonState = DaemonConnected
-			a.daemonAPI = ping.APIVersion
+			a.daemonState.Set(DaemonConnected)
+			a.daemonAPI.Set(ping.APIVersion)
 			if infoErr == nil {
-				a.daemonVersion = info.ServerVersion
+				a.daemonVersion.Set(info.ServerVersion)
 			}
-			a.daemonErr = ""
+			a.daemonErr.Set("")
 		})
 	})
 }
@@ -399,18 +484,18 @@ func (a *App) refreshContainers(quiet bool) {
 	a.containersSeq++
 	seq := a.containersSeq
 	if a.engine == nil {
-		a.containers = nil
-		a.containersState = LoadError
-		a.containersErr = "Docker is not configured: no engine is available."
-		a.containersErrKind = docker.KindUnavailable
+		a.containers.Set(nil)
+		a.containersState.Set(LoadError)
+		a.containersErr.Set("Docker is not configured: no engine is available.")
+		a.containersErrKind.Set(docker.KindUnavailable)
 		a.containersBusy = false
 		a.invalidate()
 		return
 	}
-	if !quiet || a.containersState != LoadLoaded {
-		a.containersState = LoadLoading
+	if !quiet || a.containersState.Get() != LoadLoaded {
+		a.containersState.Set(LoadLoading)
 	}
-	a.containersErr = ""
+	a.containersErr.Set("")
 	a.containersBusy = true
 	a.invalidate()
 
@@ -426,17 +511,17 @@ func (a *App) refreshContainers(quiet bool) {
 			}
 			a.containersBusy = false
 			if err != nil {
-				a.containers = nil
-				a.containersState = LoadError
-				a.containersErr = docker.UserMessage(err)
-				a.containersErrKind = docker.KindOf(err)
+				a.containers.Set(nil)
+				a.containersState.Set(LoadError)
+				a.containersErr.Set(docker.UserMessage(err))
+				a.containersErrKind.Set(docker.KindOf(err))
 				a.noteDaemonError(err)
 				return
 			}
-			a.containers = items
-			a.containersState = LoadLoaded
-			a.containersErr = ""
-			a.containersErrKind = ""
+			a.containers.Set(items)
+			a.containersState.Set(LoadLoaded)
+			a.containersErr.Set("")
+			a.containersErrKind.Set(docker.Kind(""))
 		})
 	})
 }
@@ -454,17 +539,17 @@ func (a *App) refreshImages(quiet bool) {
 	a.imagesSeq++
 	seq := a.imagesSeq
 	if a.engine == nil {
-		a.images = nil
-		a.imagesState = LoadError
-		a.imagesErr = "Docker is not configured: no engine is available."
+		a.images.Set(nil)
+		a.imagesState.Set(LoadError)
+		a.imagesErr.Set("Docker is not configured: no engine is available.")
 		a.imagesBusy = false
 		a.invalidate()
 		return
 	}
-	if !quiet || a.imagesState != LoadLoaded {
-		a.imagesState = LoadLoading
+	if !quiet || a.imagesState.Get() != LoadLoaded {
+		a.imagesState.Set(LoadLoading)
 	}
-	a.imagesErr = ""
+	a.imagesErr.Set("")
 	a.imagesBusy = true
 	a.invalidate()
 
@@ -480,17 +565,17 @@ func (a *App) refreshImages(quiet bool) {
 			}
 			a.imagesBusy = false
 			if err != nil {
-				a.images = nil
-				a.imagesState = LoadError
-				a.imagesErr = docker.UserMessage(err)
-				a.imagesErrKind = docker.KindOf(err)
+				a.images.Set(nil)
+				a.imagesState.Set(LoadError)
+				a.imagesErr.Set(docker.UserMessage(err))
+				a.imagesErrKind.Set(docker.KindOf(err))
 				a.noteDaemonError(err)
 				return
 			}
-			a.images = items
-			a.imagesState = LoadLoaded
-			a.imagesErr = ""
-			a.imagesErrKind = ""
+			a.images.Set(items)
+			a.imagesState.Set(LoadLoaded)
+			a.imagesErr.Set("")
+			a.imagesErrKind.Set(docker.Kind(""))
 		})
 	})
 }
@@ -500,14 +585,14 @@ func (a *App) RefreshVolumes() {
 	a.volumesSeq++
 	seq := a.volumesSeq
 	if a.engine == nil {
-		a.volumes = nil
-		a.volumesState = LoadError
-		a.volumesErr = "Docker is not configured: no engine is available."
+		a.volumes.Set(nil)
+		a.volumesState.Set(LoadError)
+		a.volumesErr.Set("Docker is not configured: no engine is available.")
 		a.invalidate()
 		return
 	}
-	a.volumesState = LoadLoading
-	a.volumesErr = ""
+	a.volumesState.Set(LoadLoading)
+	a.volumesErr.Set("")
 	a.invalidate()
 
 	engine := a.engine
@@ -521,17 +606,17 @@ func (a *App) RefreshVolumes() {
 				return
 			}
 			if err != nil {
-				a.volumes = nil
-				a.volumesState = LoadError
-				a.volumesErr = docker.UserMessage(err)
-				a.volumesErrKind = docker.KindOf(err)
+				a.volumes.Set(nil)
+				a.volumesState.Set(LoadError)
+				a.volumesErr.Set(docker.UserMessage(err))
+				a.volumesErrKind.Set(docker.KindOf(err))
 				a.noteDaemonError(err)
 				return
 			}
-			a.volumes = items
-			a.volumesState = LoadLoaded
-			a.volumesErr = ""
-			a.volumesErrKind = ""
+			a.volumes.Set(items)
+			a.volumesState.Set(LoadLoaded)
+			a.volumesErr.Set("")
+			a.volumesErrKind.Set(docker.Kind(""))
 		})
 	})
 }
@@ -541,14 +626,14 @@ func (a *App) RefreshNetworks() {
 	a.networksSeq++
 	seq := a.networksSeq
 	if a.engine == nil {
-		a.networks = nil
-		a.networksState = LoadError
-		a.networksErr = "Docker is not configured: no engine is available."
+		a.networks.Set(nil)
+		a.networksState.Set(LoadError)
+		a.networksErr.Set("Docker is not configured: no engine is available.")
 		a.invalidate()
 		return
 	}
-	a.networksState = LoadLoading
-	a.networksErr = ""
+	a.networksState.Set(LoadLoading)
+	a.networksErr.Set("")
 	a.invalidate()
 
 	engine := a.engine
@@ -562,17 +647,17 @@ func (a *App) RefreshNetworks() {
 				return
 			}
 			if err != nil {
-				a.networks = nil
-				a.networksState = LoadError
-				a.networksErr = docker.UserMessage(err)
-				a.networksErrKind = docker.KindOf(err)
+				a.networks.Set(nil)
+				a.networksState.Set(LoadError)
+				a.networksErr.Set(docker.UserMessage(err))
+				a.networksErrKind.Set(docker.KindOf(err))
 				a.noteDaemonError(err)
 				return
 			}
-			a.networks = items
-			a.networksState = LoadLoaded
-			a.networksErr = ""
-			a.networksErrKind = ""
+			a.networks.Set(items)
+			a.networksState.Set(LoadLoaded)
+			a.networksErr.Set("")
+			a.networksErrKind.Set(docker.Kind(""))
 		})
 	})
 }
@@ -600,7 +685,7 @@ func (a *App) stopExec() {
 		a.detail.exec.cancel = nil
 	}
 	a.detail.exec.Seq++
-	a.detail.exec.Running = false
+	a.detail.exec.Running.Set(false)
 }
 
 // stopDetailActivity cancels the streams and pending work tied to the open
@@ -622,27 +707,29 @@ func (a *App) navigate(p Page) {
 	default:
 		return
 	}
-	if a.page == pageDetail {
+	if a.page.Get() == pageDetail {
 		a.stopDetailActivity()
 	}
-	if a.page == pageEvents {
+	if a.page.Get() == pageEvents {
 		a.stopEvents()
 	}
-	if a.page == pageImages {
+	if a.page.Get() == pageImages {
 		a.stopPull()
 	}
-	a.page = p
-	a.notice = notice{}
+	a.page.Set(p)
+	a.sidebarSel.Set(string(p))
+	a.notice.Set(notice{})
 	a.refreshPage(p)
 }
 
 // backToContainers closes the detail view and returns to the container list.
 func (a *App) backToContainers() {
-	if a.page == pageDetail {
+	if a.page.Get() == pageDetail {
 		a.stopDetailActivity()
 	}
-	a.page = pageContainers
-	a.notice = notice{}
+	a.page.Set(pageContainers)
+	a.sidebarSel.Set(string(pageContainers))
+	a.notice.Set(notice{})
 	a.RefreshContainers()
 }
 
@@ -658,8 +745,8 @@ func (a *App) retry(p Page) func() {
 // noteDaemonError marks the daemon unreachable when err says so.
 func (a *App) noteDaemonError(err error) {
 	if docker.KindOf(err) == docker.KindUnavailable {
-		a.daemonState = DaemonUnreachable
-		a.daemonErr = docker.UserMessage(err)
+		a.daemonState.Set(DaemonUnreachable)
+		a.daemonErr.Set(docker.UserMessage(err))
 	}
 }
 
@@ -678,10 +765,10 @@ func (a *App) markClosed() {
 	a.detail.InspectSeq++
 	a.detail.LogsSeq++
 	a.stopExec()
-	a.confirm = nil
-	a.create.Open = false
+	a.confirm.Set(nil)
+	a.create.Open.Set(false)
 	a.createGen++
-	a.create.Running = false
+	a.create.Running.Set(false)
 	a.stopLogs()
 	a.stopStatsPoll()
 	a.stopEvents()
@@ -698,7 +785,7 @@ func (a *App) runAsync(fn func()) {
 	go fn()
 }
 
-// post runs fn on the UI thread and asks for a new frame.
+// post runs fn on the UI thread, where it may write signals.
 func (a *App) post(fn func()) {
 	if a.postFn != nil {
 		a.postFn(fn)
@@ -712,9 +799,24 @@ func (a *App) post(fn func()) {
 	fn()
 }
 
-// invalidate asks the window for a repaint without synchronizing state.
+// invalidate asks the window for a repaint. With the signal engine, state
+// changes wake the window on their own; this remains as a repaint hint for
+// the few paths that touch plain fields.
 func (a *App) invalidate() {
 	if a.win != nil {
 		a.win.Invalidate()
 	}
+}
+
+// updateMap applies fn to a copy of the map a signal holds and sets it back,
+// so mutating the stored map in place never races with the UI thread.
+func updateMap[K comparable, V any](s *ui.Signal[map[K]V], fn func(map[K]V)) {
+	s.Update(func(m map[K]V) map[K]V {
+		next := make(map[K]V, len(m)+1)
+		for k, v := range m {
+			next[k] = v
+		}
+		fn(next)
+		return next
+	})
 }

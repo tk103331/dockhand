@@ -42,12 +42,12 @@ func TestImagesPullStreamsProgressAndRefreshes(t *testing.T) {
 	if gotRef != "alpine:latest" {
 		t.Fatalf("ImagePull ref = %q", gotRef)
 	}
-	if a.pullRunning || a.pullErr != "" || a.pullProgress != 1 {
-		t.Fatalf("pull state: running=%v err=%q progress=%v", a.pullRunning, a.pullErr, a.pullProgress)
+	if a.pullRunning.Get() || a.pullErr.Get() != "" || a.pullProgress.Get() != 1 {
+		t.Fatalf("pull state: running=%v err=%q progress=%v", a.pullRunning.Get(), a.pullErr.Get(), a.pullProgress.Get())
 	}
 	wantNotice := "Pulled alpine:latest (sha256:deadbeef)."
-	if a.notice.text != wantNotice || a.notice.err || !tt.HasText(wantNotice) {
-		t.Fatalf("notice = %+v texts=%v", a.notice, tt.Texts())
+	if a.notice.Get().text != wantNotice || a.notice.Get().err || !tt.HasText(wantNotice) {
+		t.Fatalf("notice = %+v texts=%v", a.notice.Get(), tt.Texts())
 	}
 	for _, want := range []string{
 		"Downloading abc 50% (50 B / 100 B)",
@@ -89,10 +89,10 @@ func TestImagesPullShowsProgressWhileRunning(t *testing.T) {
 	p.until(t, "images loaded", func() bool { return a.ImageState() == LoadLoaded })
 	tt.Frame()
 
-	a.pullRef = "alpine"
+	a.pullRef.Set("alpine")
 	a.pullImage()
 	p.until(t, "pull progress applied", func() bool {
-		return a.pullRunning && len(a.pullStatus) == 1 && math.Abs(a.pullProgress-0.3) < 1e-9
+		return a.pullRunning.Get() && len(a.pullStatus.Get()) == 1 && math.Abs(a.pullProgress.Get()-0.3) < 1e-9
 	})
 	tt.Frame()
 	for _, want := range []string{"Pulling alpine", "Pull progress", "Downloading layer1 30% (30 B / 100 B)"} {
@@ -106,7 +106,7 @@ func TestImagesPullShowsProgressWhileRunning(t *testing.T) {
 
 	close(release)
 	p.until(t, "pull finished and images refreshed", func() bool {
-		return !a.pullRunning && a.notice.text == "Pulled alpine." && listCalls.Load() >= 2 && a.ImageState() == LoadLoaded
+		return !a.pullRunning.Get() && a.notice.Get().text == "Pulled alpine." && listCalls.Load() >= 2 && a.ImageState() == LoadLoaded
 	})
 	tt.Frame()
 	if !tt.HasText("Pulled alpine.") {
@@ -133,14 +133,14 @@ func TestImagesPullErrorShowsInlineAndKeepsList(t *testing.T) {
 	tt.Type("nosuch/image")
 	tt.Frame()
 	click(t, tt, "Pull")
-	if a.pullRunning || a.pullErr != msg {
-		t.Fatalf("pull state: running=%v err=%q", a.pullRunning, a.pullErr)
+	if a.pullRunning.Get() || a.pullErr.Get() != msg {
+		t.Fatalf("pull state: running=%v err=%q", a.pullRunning.Get(), a.pullErr.Get())
 	}
 	if !tt.HasText(msg) || !tt.HasText("Pulling from nosuch/image abc") {
 		t.Fatalf("pull error not shown inline; texts: %v", tt.Texts())
 	}
-	if a.notice.text != "" {
-		t.Fatalf("unexpected success notice: %+v", a.notice)
+	if a.notice.Get().text != "" {
+		t.Fatalf("unexpected success notice: %+v", a.notice.Get())
 	}
 	if listCalls.Load() != 1 {
 		t.Fatalf("images refreshed after a failed pull: calls = %d", listCalls.Load())
@@ -162,8 +162,8 @@ func TestImagesPullEmptyRef(t *testing.T) {
 	if called {
 		t.Fatal("ImagePull called with an empty reference")
 	}
-	if a.pullErr != "Enter an image reference to pull." || !tt.HasText("Enter an image reference to pull.") {
-		t.Fatalf("pullErr=%q texts=%v", a.pullErr, tt.Texts())
+	if a.pullErr.Get() != "Enter an image reference to pull." || !tt.HasText("Enter an image reference to pull.") {
+		t.Fatalf("pullErr=%q texts=%v", a.pullErr.Get(), tt.Texts())
 	}
 }
 
@@ -194,17 +194,17 @@ func TestPullCanceledOnNavigateAway(t *testing.T) {
 		},
 	}
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
-	a.page = pageImages
-	a.pullRef = "alpine"
+	a.page.Set(pageImages)
+	a.pullRef.Set("alpine")
 	a.pullImage()
-	if !a.pullRunning {
+	if !a.pullRunning.Get() {
 		t.Fatal("pull not marked running")
 	}
 	if len(sched.jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(sched.jobs))
 	}
 	a.navigate(pageContainers) // leaving Images stops the pull
-	if a.pullRunning {
+	if a.pullRunning.Get() {
 		t.Fatal("pull still running after navigating away")
 	}
 	sched.runJob(0)
@@ -229,16 +229,16 @@ func TestPullCanceledOnNavigateAwayClearsStatusTail(t *testing.T) {
 	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
 	defer a.markClosed()
 	p := newPumper(sched)
-	a.page = pageImages
-	a.pullRef = "alpine"
+	a.page.Set(pageImages)
+	a.pullRef.Set("alpine")
 	a.pullImage()
-	p.until(t, "pull progress", func() bool { return len(a.pullStatus) > 0 })
-	if !a.pullRunning || len(a.pullStatus) == 0 {
-		t.Fatalf("pull state before leaving: running=%v status=%v", a.pullRunning, a.pullStatus)
+	p.until(t, "pull progress", func() bool { return len(a.pullStatus.Get()) > 0 })
+	if !a.pullRunning.Get() || len(a.pullStatus.Get()) == 0 {
+		t.Fatalf("pull state before leaving: running=%v status=%v", a.pullRunning.Get(), a.pullStatus.Get())
 	}
 
 	a.navigate(pageContainers)
-	if a.pullRunning || len(a.pullStatus) != 0 || a.pullErr != "" {
-		t.Fatalf("stale pull status after navigating away: running=%v status=%v err=%q", a.pullRunning, a.pullStatus, a.pullErr)
+	if a.pullRunning.Get() || len(a.pullStatus.Get()) != 0 || a.pullErr.Get() != "" {
+		t.Fatalf("stale pull status after navigating away: running=%v status=%v err=%q", a.pullRunning.Get(), a.pullStatus.Get(), a.pullErr.Get())
 	}
 }
