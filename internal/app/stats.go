@@ -266,9 +266,12 @@ func cpuChart(points []float64, hoverX *ui.Signal[float32]) {
 	}
 	// Sparkline auto-scales to the sample extent. Keep the labeled zero
 	// baseline and multicore scale, and show the exact sample under the pointer.
+	// MyGO rechecks hover after layout but skips leave on a destroyed plot.
+	// Only reuse the pointer fraction if this plot is still under the pointer.
+	hovered := ui.NewSignal(false)
 	hot := ui.NewMemo(func() int {
 		x := hoverX.Get()
-		if x < 0 {
+		if !hovered.Get() || x < 0 {
 			return -1
 		}
 		return int(math.Round(float64(x) * float64(len(pts)-1)))
@@ -295,6 +298,7 @@ func cpuChart(points []float64, hoverX *ui.Signal[float32]) {
 				hoverX.Set(min(max(x/w, 0), 1))
 			}
 		}).OnHover(func(in bool) {
+			hovered.Set(in)
 			if !in {
 				hoverX.Set(-1)
 			}

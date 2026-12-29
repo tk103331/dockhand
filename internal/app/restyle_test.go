@@ -238,3 +238,40 @@ func TestCPUHistoryHoverAndMulticoreScale(t *testing.T) {
 		t.Fatal("sample readout remained after pointer left the plot")
 	}
 }
+
+func TestCPUHistoryHoverClearsWhenPollErrorMovesPlot(t *testing.T) {
+	a := New(syncOpts(nil))
+	st := &a.detail.stats
+	st.State.Set(LoadLoaded)
+	st.Points.Set([]float64{5, 12, 10})
+	tt := ui.NewTester(a.statsSection, 320, 320)
+	tt.Frame()
+	before, ok := tt.Find("CPU samples")
+	if !ok {
+		t.Fatal("missing CPU plot")
+	}
+	pointer := ui.Point{X: before.X + before.W/2, Y: before.Y + before.H/2}
+	tt.MoveTo(pointer)
+	tt.Frame()
+	const readout = "2 / 3 · 12.00%"
+	if !tt.HasText(readout) {
+		t.Fatalf("missing hovered sample: %v", tt.Texts())
+	}
+
+	st.State.Set(LoadError)
+	st.Err.Set("Stats request failed\nDocker did not respond\nConnection timed out")
+	tt.Frame()
+	tt.Frame()
+	after, ok := tt.Find("CPU samples")
+	if !ok || after.Contains(pointer) {
+		t.Fatalf("expected plot to move away from pointer: before=%v after=%v", before, after)
+	}
+	if tt.HasText(readout) {
+		t.Error("sample readout remained after the error moved the plot")
+	}
+	tt.MoveTo(ui.Point{})
+	tt.Frame()
+	if tt.HasText(readout) {
+		t.Error("sample readout remained after moving outside the stats panel")
+	}
+}

@@ -395,6 +395,31 @@ func TestDetailRemoveFailureKeepsError(t *testing.T) {
 	}
 }
 
+func TestDetailRemoveNotFoundHidesActions(t *testing.T) {
+	engine := quietLogsEngine()
+	engine.remove = func(context.Context, string, docker.RemoveOptions) error {
+		return &docker.Error{Op: "Remove", Kind: docker.KindNotFound, Message: "gone externally"}
+	}
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
+	click(t, tt, "Remove")
+	click(t, tt, "Remove")
+	p.until(t, "removal finished", func() bool { return len(a.pending.Get()) == 0 })
+	tt.Frame()
+	tt.Frame()
+	if a.Page() != pageDetail || !a.notice.Get().err || !tt.HasText("Could not remove web: gone externally") {
+		t.Fatalf("missing removal error: page=%q texts=%v", a.Page(), tt.Texts())
+	}
+	if a.detail.InspectState.Get() != LoadError || a.detail.InspectErrKind.Get() != docker.KindNotFound || !tt.HasText("Could not inspect container") {
+		t.Errorf("expected not-found detail, got %v", tt.Texts())
+	}
+	for _, action := range []string{"Start", "Stop", "Restart", "Remove"} {
+		if _, ok := tt.Find(action); ok {
+			t.Errorf("%s still visible for a missing container", action)
+		}
+	}
+}
+
 // TestDetailRemoveReturnsToList is the regression test for removing the
 // container that is open in the detail view: it must return to the list
 // instead of re-inspecting a deleted container and stranding the user on a

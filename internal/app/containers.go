@@ -260,8 +260,14 @@ func (a *App) containerAction(id, verb string) {
 				if verb != actionRemove {
 					a.refreshDetail()
 				} else if err == nil {
-					// Leave the detail and its error notice intact on failure.
 					a.backToContainers()
+				} else if docker.IsNotFound(err) {
+					// A late inspection must not restore actions for a deleted container.
+					a.stopDetailActivity()
+					a.detail.Inspect.Set(container.InspectResponse{})
+					a.detail.InspectErr.Set(docker.UserMessage(err))
+					a.detail.InspectErrKind.Set(docker.KindNotFound)
+					a.detail.InspectState.Set(LoadError)
 				}
 				return
 			}
