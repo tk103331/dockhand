@@ -43,6 +43,7 @@ func (a *App) refreshDetail() {
 	a.stopLogs()
 	a.detail.InspectSeq++
 	seq := a.detail.InspectSeq
+	gen := a.detailGen
 	a.detail.LogsSeq++
 	a.detail.InspectState = LoadLoading
 	a.detail.InspectErr = ""
@@ -67,7 +68,7 @@ func (a *App) refreshDetail() {
 		defer cancel()
 		ins, err := engine.Inspect(ctx, id)
 		a.post(func() {
-			if a.closed || seq != a.detail.InspectSeq || a.detail.ID != id {
+			if a.closed || gen != a.detailGen || seq != a.detail.InspectSeq || a.detail.ID != id {
 				return
 			}
 			if err != nil {

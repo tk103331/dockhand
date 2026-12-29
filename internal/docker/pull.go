@@ -87,10 +87,24 @@ func (c *Client) ImagePull(ctx context.Context, ref string, progress func(PullPr
 
 	out := PullResult{Ref: ref}
 	dec := json.NewDecoder(res)
+	saw := false
 	for {
 		var msg pullMessage
 		if err := dec.Decode(&msg); err != nil {
 			if errors.Is(err, io.EOF) {
+				// A canceled pull must report cancellation, not success, when
+				// the daemon also closed the stream.
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return PullResult{}, c.wrap("ImagePull", ctxErr)
+				}
+				if !saw {
+					return PullResult{}, &Error{
+						Op:      "ImagePull",
+						Kind:    KindUnknown,
+						Host:    c.host,
+						Message: "Docker returned an empty pull stream with no progress.",
+					}
+				}
 				return out, nil
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -98,6 +112,7 @@ func (c *Client) ImagePull(ctx context.Context, ref string, progress func(PullPr
 			}
 			return PullResult{}, c.wrap("ImagePull", err)
 		}
+		saw = true
 
 		p := PullProgress{
 			Status:  msg.Status,

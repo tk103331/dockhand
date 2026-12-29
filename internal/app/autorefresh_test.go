@@ -195,3 +195,71 @@ func TestQuietRefreshKeepsLoadedTable(t *testing.T) {
 		t.Fatalf("after quiet image refresh state = %v", a.ImageState())
 	}
 }
+
+func TestAutoRefreshSkipsWhileListBusy(t *testing.T) {
+	sched := &manualScheduler{}
+	release := make(chan struct{})
+	var calls atomic.Int64
+	engine := &fakeEngine{
+		host: "unix:///x",
+		list: func(_ context.Context, _ bool) ([]container.Summary, error) {
+			calls.Add(1)
+			<-release
+			return viewTestContainers(), nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	a.page = pageContainers
+	a.RefreshContainers()
+	if len(sched.jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(sched.jobs))
+	}
+	a.autoRefreshTick() // must be skipped while the list is busy
+	if len(sched.jobs) != 1 {
+		t.Fatalf("auto-refresh ticked while the list was busy: jobs = %d", len(sched.jobs))
+	}
+	close(release)
+	sched.runJob(0)
+	sched.runPosts()
+	if a.containersBusy {
+		t.Fatal("busy flag not cleared after the list completed")
+	}
+	a.autoRefreshTick()
+	if len(sched.jobs) != 2 {
+		t.Fatalf("tick after completion did not refresh: jobs = %d", len(sched.jobs))
+	}
+}
+
+func TestAutoRefreshSkipsWhileImagesBusy(t *testing.T) {
+	sched := &manualScheduler{}
+	release := make(chan struct{})
+	var calls atomic.Int64
+	engine := &fakeEngine{
+		host: "unix:///x",
+		listImages: func(_ context.Context, _ bool) ([]image.Summary, error) {
+			calls.Add(1)
+			<-release
+			return sampleImages(), nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	a.page = pageImages
+	a.RefreshImages()
+	if len(sched.jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(sched.jobs))
+	}
+	a.autoRefreshTick()
+	if len(sched.jobs) != 1 {
+		t.Fatalf("auto-refresh ticked while images were busy: jobs = %d", len(sched.jobs))
+	}
+	close(release)
+	sched.runJob(0)
+	sched.runPosts()
+	if a.imagesBusy {
+		t.Fatal("busy flag not cleared after images completed")
+	}
+	a.autoRefreshTick()
+	if len(sched.jobs) != 2 {
+		t.Fatalf("tick after completion did not refresh images: jobs = %d", len(sched.jobs))
+	}
+}

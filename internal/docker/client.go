@@ -113,12 +113,17 @@ type Engine interface {
 	// Stats returns one point-in-time resource sample for a container.
 	Stats(ctx context.Context, containerID string) (StatsSample, error)
 	// Events streams daemon events since a timestamp or duration ("" for
-	// live events). The channel closes when ctx is done or the stream ends.
-	Events(ctx context.Context, since string) (<-chan Event, error)
+	// live events). The stream's Events channel closes when ctx is done or the
+	// stream ends; its Err channel carries the subscription's terminal failure,
+	// if any, such as an immediate connection error or a mid-stream decode
+	// failure. Callers should reopen the stream after receiving an error.
+	Events(ctx context.Context, since string) (EventStream, error)
 	// ImagePull pulls ref into the daemon and calls progress for each message.
 	ImagePull(ctx context.Context, ref string, progress func(PullProgress)) (PullResult, error)
 	// ContainerCreate creates a container described by spec and returns its ID.
-	ContainerCreate(ctx context.Context, spec ContainerSpec) (string, error)
+	// When creation succeeds but AutoStart fails, the result's StartErr holds
+	// the distinct start failure while ID is set.
+	ContainerCreate(ctx context.Context, spec ContainerSpec) (ContainerCreateResult, error)
 }
 
 // Options configures New.

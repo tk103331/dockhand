@@ -73,7 +73,7 @@ func TestParseRestartPolicy(t *testing.T) {
 
 func TestContainerCreateBuildsConfigAndHostConfig(t *testing.T) {
 	c, d := newFakeClient(t, "1.56")
-	id, err := c.ContainerCreate(context.Background(), ContainerSpec{
+	res, err := c.ContainerCreate(context.Background(), ContainerSpec{
 		Image:      "nginx:latest",
 		Name:       "web",
 		Command:    []string{"nginx", "-g", "daemon off;"},
@@ -88,8 +88,11 @@ func TestContainerCreateBuildsConfigAndHostConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ContainerCreate: %v", err)
 	}
-	if id != "newcontainerid" {
-		t.Fatalf("ContainerCreate id = %q", id)
+	if res.ID != "newcontainerid" {
+		t.Fatalf("ContainerCreate id = %q", res.ID)
+	}
+	if res.StartErr != nil {
+		t.Fatalf("StartErr = %v, want nil", res.StartErr)
 	}
 	if !d.hasRequest("POST /v1.56/containers/create", "name=web") {
 		t.Fatalf("create request missing name=web; requests: %v", d.full)
@@ -140,7 +143,7 @@ func TestContainerCreateBuildsConfigAndHostConfig(t *testing.T) {
 func TestContainerCreateAutoStart(t *testing.T) {
 	t.Run("starts the container", func(t *testing.T) {
 		c, d := newFakeClient(t, "1.56")
-		id, err := c.ContainerCreate(context.Background(), ContainerSpec{
+		res, err := c.ContainerCreate(context.Background(), ContainerSpec{
 			Image:     "nginx:latest",
 			Name:      "autostart",
 			AutoStart: true,
@@ -148,24 +151,33 @@ func TestContainerCreateAutoStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ContainerCreate: %v", err)
 		}
-		if id != "newcontainerid" {
-			t.Fatalf("id = %q", id)
+		if res.ID != "newcontainerid" {
+			t.Fatalf("id = %q", res.ID)
+		}
+		if res.StartErr != nil {
+			t.Fatalf("StartErr = %v, want nil", res.StartErr)
 		}
 		if !d.hasRequest("POST /v1.56/containers/newcontainerid/start", "") {
 			t.Errorf("auto-start request missing; requests: %v", d.seen())
 		}
 	})
 
-	t.Run("start failure is typed", func(t *testing.T) {
+	t.Run("start failure keeps ID and reports a distinct start error", func(t *testing.T) {
 		c, _ := newFakeClient(t, "1.56")
-		_, err := c.ContainerCreate(context.Background(), ContainerSpec{
+		res, err := c.ContainerCreate(context.Background(), ContainerSpec{
 			Image:     "nginx:latest",
 			Name:      "startfail",
 			AutoStart: true,
 		})
-		de, ok := AsError(err)
-		if !ok || de.Op != "ContainerCreate" || de.Kind != KindConflict {
-			t.Fatalf("ContainerCreate(startfail) = %#v, want conflict with Op ContainerCreate", err)
+		if err != nil {
+			t.Fatalf("ContainerCreate returned a create error on start failure: %v", err)
+		}
+		if res.ID != "c2" {
+			t.Fatalf("ID = %q, want c2", res.ID)
+		}
+		de, ok := AsError(res.StartErr)
+		if !ok || de.Op != "Start" || de.Kind != KindConflict {
+			t.Fatalf("StartErr = %#v, want a distinct Start conflict", res.StartErr)
 		}
 	})
 }

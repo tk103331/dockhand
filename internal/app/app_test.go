@@ -39,9 +39,9 @@ type fakeEngine struct {
 
 	exec   func(ctx context.Context, containerID string, cmd []string, tty bool) (docker.ExecResult, error)
 	stats  func(ctx context.Context, containerID string) (docker.StatsSample, error)
-	events func(ctx context.Context, since string) (<-chan docker.Event, error)
+	events func(ctx context.Context, since string) (docker.EventStream, error)
 	pull   func(ctx context.Context, ref string, progress func(docker.PullProgress)) (docker.PullResult, error)
-	create func(ctx context.Context, spec docker.ContainerSpec) (string, error)
+	create func(ctx context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error)
 }
 
 func (f *fakeEngine) Host() string { return f.host }
@@ -148,13 +148,15 @@ func (f *fakeEngine) Stats(ctx context.Context, containerID string) (docker.Stat
 	}
 	return docker.StatsSample{}, nil
 }
-func (f *fakeEngine) Events(ctx context.Context, since string) (<-chan docker.Event, error) {
+func (f *fakeEngine) Events(ctx context.Context, since string) (docker.EventStream, error) {
 	if f.events != nil {
 		return f.events(ctx, since)
 	}
 	ch := make(chan docker.Event)
 	close(ch)
-	return ch, nil
+	errs := make(chan error)
+	close(errs)
+	return docker.EventStream{Events: ch, Err: errs}, nil
 }
 func (f *fakeEngine) ImagePull(ctx context.Context, ref string, progress func(docker.PullProgress)) (docker.PullResult, error) {
 	if f.pull != nil {
@@ -162,11 +164,11 @@ func (f *fakeEngine) ImagePull(ctx context.Context, ref string, progress func(do
 	}
 	return docker.PullResult{Ref: ref}, nil
 }
-func (f *fakeEngine) ContainerCreate(ctx context.Context, spec docker.ContainerSpec) (string, error) {
+func (f *fakeEngine) ContainerCreate(ctx context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error) {
 	if f.create != nil {
 		return f.create(ctx, spec)
 	}
-	return "", nil
+	return docker.ContainerCreateResult{}, nil
 }
 
 var sampleContainers = []container.Summary{

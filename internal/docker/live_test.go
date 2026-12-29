@@ -15,7 +15,7 @@ import (
 // It is skipped unless DOCKHAND_LIVE=1 so CI and machines without Docker stay
 // green: DOCKHAND_LIVE=1 go test -count=1 -v -run TestLiveDaemon ./internal/docker
 func TestLiveDaemon(t *testing.T) {
-	if os.Getenv("DOCKHAND_LIVE") == "" {
+	if os.Getenv("DOCKHAND_LIVE") != "1" {
 		t.Skip("set DOCKHAND_LIVE=1 to test against the local Docker daemon")
 	}
 	host := ResolveHost()
@@ -95,15 +95,15 @@ func TestLiveDaemon(t *testing.T) {
 	}
 
 	evCtx, evCancel := context.WithCancel(ctx)
-	events, err := c.Events(evCtx, "")
+	stream, err := c.Events(evCtx, "")
 	if err != nil {
 		t.Fatalf("Events: %v", err)
 	}
 	evCancel()
 	select {
-	case _, ok := <-events:
+	case _, ok := <-stream.Events:
 		for ok {
-			_, ok = <-events
+			_, ok = <-stream.Events
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Events channel did not close after cancel")
@@ -129,7 +129,7 @@ func TestLiveDaemon(t *testing.T) {
 // image already present on the local daemon, verifies it by Inspect, and
 // removes it again. It is skipped unless DOCKHAND_LIVE=1.
 func TestLiveContainerCreateAndRemove(t *testing.T) {
-	if os.Getenv("DOCKHAND_LIVE") == "" {
+	if os.Getenv("DOCKHAND_LIVE") != "1" {
 		t.Skip("set DOCKHAND_LIVE=1 to test against the local Docker daemon")
 	}
 	host := ResolveHost()
@@ -161,7 +161,7 @@ func TestLiveContainerCreateAndRemove(t *testing.T) {
 	}
 
 	name := fmt.Sprintf("dockhand-live-test-%d", os.Getpid())
-	id, err := c.ContainerCreate(ctx, ContainerSpec{
+	res, err := c.ContainerCreate(ctx, ContainerSpec{
 		Image:     image,
 		Name:      name,
 		Command:   []string{"true"},
@@ -171,8 +171,9 @@ func TestLiveContainerCreateAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ContainerCreate(%s): %v", image, err)
 	}
+	id := res.ID
 	defer func() {
-		if err := c.Remove(context.Background(), id, RemoveOptions{Force: true}); err != nil {
+		if err := c.Remove(context.Background(), id, RemoveOptions{Force: true, RemoveVolumes: true}); err != nil {
 			t.Errorf("cleanup Remove(%s): %v", id, err)
 		}
 	}()

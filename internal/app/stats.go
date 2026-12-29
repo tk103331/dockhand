@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -27,6 +28,7 @@ type statsState struct {
 	Err      string
 	Seq      int
 	InFlight bool
+	ctx      context.Context
 	cancel   context.CancelFunc
 }
 
@@ -53,6 +55,7 @@ func (a *App) startStatsPoll() {
 		interval = defaultStatsInterval
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	d.stats.ctx = ctx
 	d.stats.cancel = cancel
 	d.stats.State = LoadLoading
 	d.stats.Err = ""
@@ -82,6 +85,7 @@ func (a *App) stopStatsPoll() {
 		a.detail.stats.cancel()
 		a.detail.stats.cancel = nil
 	}
+	a.detail.stats.ctx = nil
 	a.detail.stats.Seq++
 	a.detail.stats.InFlight = false
 }
@@ -96,23 +100,30 @@ func (a *App) tickStats() {
 	}
 	d.stats.Seq++
 	seq := d.stats.Seq
+	gen := a.detailGen
 	id := d.ID
 	d.stats.InFlight = true
 	engine := a.engine
 	timeout := a.timeout
+	// Derive the request's timeout from the poller's cancellable context, so
+	// stopping the poller also aborts a sample already in flight.
+	pollerCtx := d.stats.ctx
+	if pollerCtx == nil {
+		pollerCtx = context.Background()
+	}
 	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(pollerCtx, timeout)
 		defer cancel()
 		sample, err := engine.Stats(ctx, id)
 		a.post(func() {
 			dd := &a.detail
-			if seq != dd.stats.Seq {
+			// Validate the request still belongs to the open container before
+			// clearing InFlight, so a stale result cannot re-enable sampling
+			// for a different container.
+			if gen != a.detailGen || seq != dd.stats.Seq || a.closed || a.page != pageDetail || dd.ID != id {
 				return
 			}
 			dd.stats.InFlight = false
-			if a.closed || a.page != pageDetail || dd.ID != id {
-				return
-			}
 			if err != nil {
 				dd.stats.State = LoadError
 				dd.stats.Err = docker.UserMessage(err)
@@ -199,14 +210,31 @@ func statRow(c *ui.Context, label, value string) {
 	})
 }
 
+// cpuAxisMax returns the top of the CPU history axis. It stays at 100% on a
+// single-core host but scales up to the observed maximum so multicore
+// percentages above 100% are not clipped.
+func cpuAxisMax(points []float64) float64 {
+	max := 100.0
+	for _, v := range points {
+		if v > max {
+			max = v
+		}
+	}
+	if max > 100 {
+		max = math.Ceil(max/100) * 100
+	}
+	return max
+}
+
 // cpuChart draws the rolling CPU percentage as a line in a small plot scaled
-// from 0 to 100%.
+// from 0 to the observed maximum (at least 100%).
 func cpuChart(c *ui.Context, points []float64) {
 	t := c.Theme()
 	// Copy the samples: the Draw callback may run on later frames, after the
 	// view has appended new ones.
 	pts := append([]float64(nil), points...)
-	y := chart.NewLinear(0, 100)
+	max := cpuAxisMax(pts)
+	y := chart.NewLinear(0, max)
 	xs := make([]float32, len(pts))
 	ys := make([]float32, len(pts))
 	for i, v := range pts {
@@ -216,14 +244,14 @@ func cpuChart(c *ui.Context, points []float64) {
 		if v < 0 {
 			v = 0
 		}
-		if v > 100 {
-			v = 100
+		if v > max {
+			v = max
 		}
 		ys[i] = y.At(v)
 	}
 	ui.Text(c, "CPU history").FontSize(11).TextColor(t.TextMuted).SingleLine()
 	chart.Plot(c, chart.Axes{
-		Left: []chart.Tick{{At: 0, Label: "0%"}, {At: 1, Label: "100%"}},
+		Left: []chart.Tick{{At: 0, Label: "0%"}, {At: 1, Label: fmt.Sprintf("%.0f%%", max)}},
 		Label: func(_ chart.Side, tick chart.Tick) {
 			ui.Text(c, tick.Label).FontSize(9.5).TextColor(t.TextMuted).NoWrap()
 		},

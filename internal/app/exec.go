@@ -24,11 +24,14 @@ type execState struct {
 	Running   bool
 	Err       string
 	Seq       int
+	Truncated bool
+	cancel    context.CancelFunc
 }
 
 // runExec runs the command in the exec field inside the open container. The
-// command line is split into argv with strings.Fields; there is no shell.
-// The work runs off the UI thread and its result is applied through post.
+// command line is split into argv with a quoting-aware parser (single and
+// double quotes, backslash escapes); there is no implicit shell. The work runs
+// off the UI thread and its result is applied through post.
 func (a *App) runExec() {
 	d := &a.detail
 	if d.ID == "" || d.exec.Running {
@@ -36,7 +39,7 @@ func (a *App) runExec() {
 	}
 	a.detail.exec.Err = ""
 	cmd := strings.TrimSpace(d.exec.Cmd)
-	argv := strings.Fields(cmd)
+	argv := splitCommand(cmd)
 	if len(argv) == 0 {
 		d.exec.Err = "Enter a command to run."
 		a.invalidate()
@@ -49,23 +52,27 @@ func (a *App) runExec() {
 	}
 	d.exec.Seq++
 	seq := d.exec.Seq
+	gen := a.detailGen
 	id := d.ID
 	d.exec.Running = true
 	d.exec.Output = ""
 	d.exec.HasResult = false
+	d.exec.Truncated = false
 	d.exec.Err = ""
 	a.invalidate()
 
 	engine := a.engine
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	d.exec.cancel = cancel // store before scheduling so teardown can cancel it
 	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
 		defer cancel()
 		res, err := engine.Exec(ctx, id, argv, false)
 		a.post(func() {
 			dd := &a.detail
-			if a.closed || seq != dd.exec.Seq || a.page != pageDetail || dd.ID != id {
+			if a.closed || gen != a.detailGen || seq != dd.exec.Seq || a.page != pageDetail || dd.ID != id {
 				return
 			}
+			dd.exec.cancel = nil
 			dd.exec.Running = false
 			if err != nil {
 				dd.exec.Err = docker.UserMessage(err)
@@ -74,6 +81,7 @@ func (a *App) runExec() {
 			}
 			dd.exec.Output = res.Output
 			dd.exec.ExitCode = res.ExitCode
+			dd.exec.Truncated = res.Truncated
 			dd.exec.HasResult = true
 		})
 	})
@@ -113,6 +121,10 @@ func (a *App) execSection(c *ui.Context) {
 			}
 			ui.Text(c, fmt.Sprintf("Exit code %d", d.exec.ExitCode)).FontSize(12).FontWeight(550).
 				TextColor(color).SingleLine()
+			if d.exec.Truncated {
+				ui.Text(c, "Output was truncated; only the first part is shown.").FontSize(11.5).
+					TextColor(t.TextMuted).SingleLine()
+			}
 			out := strings.TrimRight(d.exec.Output, "\n")
 			if out == "" {
 				out = "(no output)"

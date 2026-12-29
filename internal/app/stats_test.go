@@ -147,3 +147,76 @@ func TestStatsTickerStopsOnWindowClose(t *testing.T) {
 	}
 	waitGoroutines(t, baseline)
 }
+
+func TestStatsRequestCanceledWithPoller(t *testing.T) {
+	sched := &manualScheduler{}
+	var statsCtx context.Context
+	engine := &fakeEngine{
+		host: "unix:///x",
+		stats: func(ctx context.Context, _ string) (docker.StatsSample, error) {
+			statsCtx = ctx
+			<-ctx.Done()
+			return docker.StatsSample{}, ctx.Err()
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	a.timeout = time.Hour // prove the poller, not the deadline, aborts the request
+	a.page = pageDetail
+	a.detail = detailState{ID: "c1"}
+	a.startStatsPoll()
+	defer a.markClosed()
+	a.tickStats()
+	if !a.detail.stats.InFlight {
+		t.Fatal("stats request not marked in flight")
+	}
+	a.stopStatsPoll()
+	sched.runJob(0)
+	sched.runPosts()
+	if statsCtx == nil || statsCtx.Err() == nil {
+		t.Fatal("stats request context not canceled when the poller stopped")
+	}
+}
+
+func TestStatsStaleResultDoesNotClearNewerInFlight(t *testing.T) {
+	sched := &manualScheduler{}
+	engine := &fakeEngine{
+		host: "unix:///x",
+		stats: func(context.Context, string) (docker.StatsSample, error) {
+			return docker.StatsSample{CPUPercent: 42}, nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	defer a.markClosed()
+
+	a.page = pageDetail
+	a.detail = detailState{ID: "cA"}
+	a.tickStats() // job 0: seq 1, InFlight=true
+	a.stopStatsPoll()
+	a.detail = detailState{ID: "cB"} // reuse the sequence space across containers
+	a.tickStats()                    // job 1: seq 1 again, InFlight=true
+
+	// A's stale result (same seq, different container) must not clear B's
+	// InFlight flag.
+	sched.runJob(0)
+	sched.runPosts()
+	if !a.detail.stats.InFlight {
+		t.Fatal("stale stats result cleared the newer request's InFlight flag")
+	}
+	sched.runJob(1)
+	sched.runPosts()
+	if a.detail.stats.InFlight || a.detail.stats.Sample.CPUPercent != 42 {
+		t.Fatalf("B stats not applied: %+v", a.detail.stats)
+	}
+}
+
+func TestCPUAxisMaxScalesBeyond100(t *testing.T) {
+	if got := cpuAxisMax([]float64{10, 20, 50}); got != 100 {
+		t.Fatalf("cpuAxisMax below 100 = %v, want 100", got)
+	}
+	if got := cpuAxisMax([]float64{50, 250}); got != 300 {
+		t.Fatalf("cpuAxisMax(250) = %v, want 300", got)
+	}
+	if got := cpuAxisMax([]float64{400}); got != 400 {
+		t.Fatalf("cpuAxisMax(400) = %v, want 400", got)
+	}
+}

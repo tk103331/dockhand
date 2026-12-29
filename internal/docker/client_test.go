@@ -29,6 +29,7 @@ type fakeDaemon struct {
 	execSlowStarted chan struct{}
 	execSlowClosed  chan struct{}
 	eventsClosed    chan struct{}
+	execRunningSeen bool
 }
 
 func (d *fakeDaemon) saveBody(r *http.Request) {
@@ -100,6 +101,24 @@ func (d *fakeDaemon) hijackExecSlow(w http.ResponseWriter) {
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, _ = io.Copy(io.Discard, conn)
+}
+
+// hijackExecBig upgrades and streams more multiplexed output than
+// maxExecOutput so the client's output cap is exercised.
+func (d *fakeDaemon) hijackExecBig(w http.ResponseWriter) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, "hijacking not supported")
+		return
+	}
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_, _ = rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+	_, _ = rw.Write(multiplexFrame(stdcopy.Stdout, strings.Repeat("x", 128*1024)))
+	_ = rw.Flush()
 }
 
 func (d *fakeDaemon) record(r *http.Request) {
@@ -231,6 +250,10 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusCreated, `{"Id":"exectty"}`)
 		case "cslow":
 			writeJSON(w, http.StatusCreated, `{"Id":"execslow"}`)
+		case "cbig":
+			writeJSON(w, http.StatusCreated, `{"Id":"execbig"}`)
+		case "crunning":
+			writeJSON(w, http.StatusCreated, `{"Id":"execrunning"}`)
 		case "missing":
 			writeErr(w, http.StatusNotFound, "No such container: missing")
 		default:
@@ -245,10 +268,30 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "/exec/execslow/start" && r.Method == http.MethodPost:
 		_, _ = io.Copy(io.Discard, r.Body)
 		d.hijackExecSlow(w)
+	case route == "/exec/execbig/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExecBig(w)
+	case route == "/exec/execrunning/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExec(w, false)
 	case route == "/exec/exec1/json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"exec1","Running":false,"ExitCode":7,"Pid":42}`)
 	case route == "/exec/exectty/json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"exectty","Running":false,"ExitCode":0,"Pid":43}`)
+	case route == "/exec/execbig/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"ID":"execbig","Running":false,"ExitCode":0,"Pid":44}`)
+	case route == "/exec/execrunning/json" && r.Method == http.MethodGet:
+		// First inspection still reports Running with the default exit code 0;
+		// the second reports the real result. This exercises the wait loop.
+		d.mu.Lock()
+		first := !d.execRunningSeen
+		d.execRunningSeen = true
+		d.mu.Unlock()
+		if first {
+			writeJSON(w, http.StatusOK, `{"ID":"execrunning","Running":true,"ExitCode":0,"Pid":45}`)
+		} else {
+			writeJSON(w, http.StatusOK, `{"ID":"execrunning","Running":false,"ExitCode":5,"Pid":45}`)
+		}
 	case route == "/containers/c1/stats" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{
 			"id":"c1",
@@ -302,6 +345,18 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, `{"errorDetail":{"code":1,"message":"pull access denied for badimg"},"error":"pull access denied for badimg"}`+"\n")
 		case "docker.io/library/missingimg":
 			writeErr(w, http.StatusNotFound, "pull access denied for missingimg")
+		case "docker.io/library/emptybody":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+		case "docker.io/library/whitespace":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "   \n")
+		case "docker.io/library/interrupted":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"status":"Pulling from library/interrupted","id":"latest"}`+"\n")
+			_, _ = io.WriteString(w, `{"status":"Downloading","id":"ab`) // truncated
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -546,8 +601,19 @@ func TestUnreachableDaemonEveryMethodReturnsTypedError(t *testing.T) {
 			_, err := c.Exec(ctx, "c1", []string{"echo", "hi"}, false)
 			return err
 		},
-		"Stats":  func() error { _, err := c.Stats(ctx, "c1"); return err },
-		"Events": func() error { _, err := c.Events(ctx, ""); return err },
+		"Stats": func() error { _, err := c.Stats(ctx, "c1"); return err },
+		"Events": func() error {
+			stream, err := c.Events(ctx, "")
+			if err != nil {
+				return err
+			}
+			select {
+			case err := <-stream.Err:
+				return err
+			case <-time.After(5 * time.Second):
+				return errors.New("no error delivered by the events stream")
+			}
+		},
 		"ImagePull": func() error {
 			_, err := c.ImagePull(ctx, "nginx:latest", nil)
 			return err

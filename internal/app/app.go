@@ -135,7 +135,6 @@ type createForm struct {
 	AutoStart bool
 	Running   bool
 	Err       string
-	Seq       int
 }
 
 // App is the window's state and view.
@@ -172,6 +171,7 @@ type App struct {
 	containersErr     string
 	containersErrKind docker.Kind
 	containersSeq     int
+	containersBusy    bool
 	containerFilter   string
 	containerList     ui.ListState
 	pending           map[string]string // container ID -> action in flight
@@ -182,6 +182,7 @@ type App struct {
 	imagesErr     string
 	imagesErrKind docker.Kind
 	imagesSeq     int
+	imagesBusy    bool
 	imageFilter   string
 	imageList     ui.ListState
 	pendingImg    map[string]string // image reference -> action in flight
@@ -206,7 +207,8 @@ type App struct {
 	networkList     ui.ListState
 
 	// Container detail state.
-	detail detailState
+	detail    detailState
+	detailGen int // monotonically increasing; invalidates in-flight detail work on reopen/close
 
 	// Events view state.
 	events          []eventEntry // newest first, at most maxEvents
@@ -231,7 +233,8 @@ type App struct {
 	pullCancel    context.CancelFunc
 
 	// Run container dialog state.
-	create createForm
+	create    createForm
+	createGen int // monotonically increasing; survives form resets so a stale create is dropped
 
 	// Auto-refresh state.
 	autoRefresh     bool
@@ -387,8 +390,12 @@ func (a *App) RefreshContainers() { a.refreshContainers(false) }
 
 // refreshContainers fetches the container list. A quiet refresh (the
 // auto-refresh ticker) keeps the loaded table on screen instead of flashing
-// the loading state.
+// the loading state, and is skipped while a request is already in flight so a
+// slow daemon cannot lose every response to the next tick.
 func (a *App) refreshContainers(quiet bool) {
+	if quiet && a.containersBusy {
+		return
+	}
 	a.containersSeq++
 	seq := a.containersSeq
 	if a.engine == nil {
@@ -396,6 +403,7 @@ func (a *App) refreshContainers(quiet bool) {
 		a.containersState = LoadError
 		a.containersErr = "Docker is not configured: no engine is available."
 		a.containersErrKind = docker.KindUnavailable
+		a.containersBusy = false
 		a.invalidate()
 		return
 	}
@@ -403,6 +411,7 @@ func (a *App) refreshContainers(quiet bool) {
 		a.containersState = LoadLoading
 	}
 	a.containersErr = ""
+	a.containersBusy = true
 	a.invalidate()
 
 	engine := a.engine
@@ -415,6 +424,7 @@ func (a *App) refreshContainers(quiet bool) {
 			if a.closed || seq != a.containersSeq {
 				return
 			}
+			a.containersBusy = false
 			if err != nil {
 				a.containers = nil
 				a.containersState = LoadError
@@ -435,14 +445,19 @@ func (a *App) refreshContainers(quiet bool) {
 func (a *App) RefreshImages() { a.refreshImages(false) }
 
 // refreshImages fetches the image list; a quiet refresh keeps the loaded
-// table on screen while the new data is in flight.
+// table on screen while the new data is in flight, and is skipped while a
+// request is already in flight.
 func (a *App) refreshImages(quiet bool) {
+	if quiet && a.imagesBusy {
+		return
+	}
 	a.imagesSeq++
 	seq := a.imagesSeq
 	if a.engine == nil {
 		a.images = nil
 		a.imagesState = LoadError
 		a.imagesErr = "Docker is not configured: no engine is available."
+		a.imagesBusy = false
 		a.invalidate()
 		return
 	}
@@ -450,6 +465,7 @@ func (a *App) refreshImages(quiet bool) {
 		a.imagesState = LoadLoading
 	}
 	a.imagesErr = ""
+	a.imagesBusy = true
 	a.invalidate()
 
 	engine := a.engine
@@ -462,6 +478,7 @@ func (a *App) refreshImages(quiet bool) {
 			if a.closed || seq != a.imagesSeq {
 				return
 			}
+			a.imagesBusy = false
 			if err != nil {
 				a.images = nil
 				a.imagesState = LoadError
@@ -576,16 +593,26 @@ func (a *App) refreshPage(p Page) {
 	}
 }
 
+// stopExec cancels any one-shot exec still in flight and discards its result.
+func (a *App) stopExec() {
+	if a.detail.exec.cancel != nil {
+		a.detail.exec.cancel()
+		a.detail.exec.cancel = nil
+	}
+	a.detail.exec.Seq++
+	a.detail.exec.Running = false
+}
+
 // stopDetailActivity cancels the streams and pending work tied to the open
 // container detail view: the log stream, the stats poller and any running
 // exec. It runs on the UI thread.
 func (a *App) stopDetailActivity() {
+	a.detailGen++
 	a.stopLogs()
 	a.stopStatsPoll()
+	a.stopExec()
 	a.detail.LogsSeq++
 	a.detail.InspectSeq++
-	a.detail.exec.Seq++
-	a.detail.exec.Running = false
 }
 
 // navigate switches the main pane to p and refreshes its data.
@@ -600,6 +627,9 @@ func (a *App) navigate(p Page) {
 	}
 	if a.page == pageEvents {
 		a.stopEvents()
+	}
+	if a.page == pageImages {
+		a.stopPull()
 	}
 	a.page = p
 	a.notice = notice{}
@@ -638,28 +668,25 @@ func (a *App) noteDaemonError(err error) {
 func (a *App) markClosed() {
 	a.closed = true
 	a.containersSeq++
+	a.containersBusy = false
 	a.imagesSeq++
+	a.imagesBusy = false
 	a.volumesSeq++
 	a.networksSeq++
 	a.daemonSeq++
+	a.detailGen++
 	a.detail.InspectSeq++
 	a.detail.LogsSeq++
-	a.detail.exec.Seq++
-	a.detail.exec.Running = false
+	a.stopExec()
 	a.confirm = nil
 	a.create.Open = false
-	a.create.Seq++
+	a.createGen++
 	a.create.Running = false
 	a.stopLogs()
 	a.stopStatsPoll()
 	a.stopEvents()
 	a.stopAutoRefresh()
-	a.pullSeq++
-	if a.pullCancel != nil {
-		a.pullCancel()
-		a.pullCancel = nil
-	}
-	a.pullRunning = false
+	a.stopPull()
 }
 
 // runAsync runs background work without blocking the UI thread.

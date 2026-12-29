@@ -17,7 +17,7 @@ import (
 // a running mydb-local-* container, then the events view subscription. It is
 // read-only against those containers.
 func TestLiveAppStatsExecAndEvents(t *testing.T) {
-	if os.Getenv("DOCKHAND_LIVE") == "" {
+	if os.Getenv("DOCKHAND_LIVE") != "1" {
 		t.Skip("set DOCKHAND_LIVE=1 to test against the local Docker daemon")
 	}
 	engine := docker.New(docker.Options{})

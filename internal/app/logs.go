@@ -87,6 +87,7 @@ func (a *App) loadLogs() {
 	a.stopLogs()
 	d.LogsSeq++
 	seq := d.LogsSeq
+	gen := a.detailGen
 	d.Logs = nil
 	d.LogsBase = 0
 	d.LogsErr = ""
@@ -115,7 +116,7 @@ func (a *App) loadLogs() {
 		if err != nil {
 			cancel()
 			a.post(func() {
-				if a.closed || seq != a.detail.LogsSeq {
+				if a.closed || gen != a.detailGen || seq != a.detail.LogsSeq {
 					return
 				}
 				a.detail.LogsState = LoadError
@@ -144,7 +145,7 @@ func (a *App) loadLogs() {
 			}
 			chunk := batch
 			a.post(func() {
-				if a.closed || seq != a.detail.LogsSeq {
+				if a.closed || gen != a.detailGen || seq != a.detail.LogsSeq {
 					return
 				}
 				a.appendLogs(chunk)
@@ -160,7 +161,7 @@ func (a *App) loadLogs() {
 			cancel()
 			_ = rc.Close()
 			a.post(func() {
-				if a.closed || seq != a.detail.LogsSeq {
+				if a.closed || gen != a.detailGen || seq != a.detail.LogsSeq {
 					return
 				}
 				a.detail.logsCancel = nil

@@ -19,14 +19,14 @@ func TestEventsStreamsNewestFirstAndRenders(t *testing.T) {
 	var subCalls atomic.Int64
 	engine := &fakeEngine{
 		host: "unix:///var/run/docker.sock",
-		events: func(_ context.Context, since string) (<-chan docker.Event, error) {
+		events: func(_ context.Context, since string) (docker.EventStream, error) {
 			if since != "" {
 				t.Errorf("Events since = %q, want live", since)
 			}
 			if subCalls.Add(1) == 1 {
-				return ch1, nil
+				return docker.EventStream{Events: ch1}, nil
 			}
-			return ch2, nil
+			return docker.EventStream{Events: ch2}, nil
 		},
 		listImages: func(context.Context, bool) ([]image.Summary, error) { return sampleImages(), nil },
 	}
@@ -133,11 +133,11 @@ func TestEventsSubscribeErrorAndRetry(t *testing.T) {
 	close(ch)
 	engine := &fakeEngine{
 		host: "unix:///x",
-		events: func(context.Context, string) (<-chan docker.Event, error) {
+		events: func(context.Context, string) (docker.EventStream, error) {
 			if fail.Load() {
-				return nil, &docker.Error{Op: "Events", Kind: docker.KindUnavailable, Host: "unix:///x", Message: msg}
+				return docker.EventStream{}, &docker.Error{Op: "Events", Kind: docker.KindUnavailable, Host: "unix:///x", Message: msg}
 			}
-			return ch, nil
+			return docker.EventStream{Events: ch}, nil
 		},
 	}
 	a := New(syncOpts(engine))
@@ -162,7 +162,7 @@ func TestEventsSubscribeErrorAndRetry(t *testing.T) {
 func TestEventsNilStreamIsEmptyStream(t *testing.T) {
 	engine := &fakeEngine{
 		host:   "unix:///x",
-		events: func(context.Context, string) (<-chan docker.Event, error) { return nil, nil },
+		events: func(context.Context, string) (docker.EventStream, error) { return docker.EventStream{}, nil },
 	}
 	a := New(syncOpts(engine))
 	tt := ui.NewTester(a.view, 1040, 720)
@@ -173,5 +173,41 @@ func TestEventsNilStreamIsEmptyStream(t *testing.T) {
 	}
 	if a.eventsStreaming {
 		t.Fatal("nil stream still marked streaming")
+	}
+}
+
+func TestEventsPauseWhileLoadingShowsPaused(t *testing.T) {
+	sched := &manualScheduler{}
+	a := New(Options{Engine: &fakeEngine{host: "unix:///x"}, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	a.startEvents()
+	if a.eventsState != LoadLoading || !a.eventsStreaming {
+		t.Fatalf("state=%v streaming=%v", a.eventsState, a.eventsStreaming)
+	}
+	a.toggleEvents() // pause before the subscription finished loading
+	if a.eventsState != LoadLoaded || a.eventsStreaming || !a.eventsPaused {
+		t.Fatalf("after pause while loading: state=%v streaming=%v paused=%v", a.eventsState, a.eventsStreaming, a.eventsPaused)
+	}
+}
+
+func TestEventsAsyncErrorRendered(t *testing.T) {
+	sched := &threadedScheduler{}
+	errCh := make(chan error, 1)
+	const msg = "Docker returned an error: events exploded"
+	engine := &fakeEngine{
+		host: "unix:///x",
+		events: func(_ context.Context, _ string) (docker.EventStream, error) {
+			events := make(chan docker.Event) // open: the reader blocks until the error arrives
+			return docker.EventStream{Events: events, Err: errCh}, nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	defer a.markClosed()
+	p := newPumper(sched)
+	a.navigate(pageEvents)
+	p.until(t, "subscribed", func() bool { return a.eventsState == LoadLoaded })
+	errCh <- &docker.Error{Op: "Events", Kind: docker.KindInternal, Host: "unix:///x", Message: msg}
+	p.until(t, "error rendered", func() bool { return a.eventsState == LoadError })
+	if a.eventsErr != msg || a.eventsStreaming {
+		t.Fatalf("err=%q streaming=%v", a.eventsErr, a.eventsStreaming)
 	}
 }

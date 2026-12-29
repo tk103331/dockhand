@@ -135,13 +135,13 @@ func (a *App) createContainer() {
 	spec := docker.ContainerSpec{
 		Image:     image,
 		Name:      name,
-		Command:   strings.Fields(f.Command),
+		Command:   splitCommand(f.Command),
 		Env:       env,
 		Ports:     ports,
 		AutoStart: f.AutoStart,
 	}
-	f.Seq++
-	seq := f.Seq
+	a.createGen++
+	gen := a.createGen
 	f.Running = true
 	f.Err = ""
 	a.invalidate()
@@ -150,9 +150,9 @@ func (a *App) createContainer() {
 	a.runAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), createTimeout)
 		defer cancel()
-		id, err := engine.ContainerCreate(ctx, spec)
+		res, err := engine.ContainerCreate(ctx, spec)
 		a.post(func() {
-			if a.closed || seq != a.create.Seq {
+			if a.closed || gen != a.createGen {
 				return
 			}
 			ff := &a.create
@@ -165,10 +165,19 @@ func (a *App) createContainer() {
 			ff.Open = false
 			ff.Image, ff.Name, ff.Command, ff.Env, ff.Ports, ff.Err = "", "", "", "", "", ""
 			a.RefreshContainers()
-			a.openContainer(id, name)
+			a.openContainer(res.ID, name)
 			title := name
 			if title == "" {
-				title = shortID(id)
+				title = shortID(res.ID)
+			}
+			if res.StartErr != nil {
+				// The container exists but could not be started: keep it, refresh
+				// the list and open its detail page, where Start is offered.
+				a.notice = notice{
+					err:  true,
+					text: "Created container " + title + ", but it could not be started: " + docker.UserMessage(res.StartErr),
+				}
+				return
 			}
 			a.notice = notice{text: "Created container " + title + "."}
 		})
@@ -182,7 +191,7 @@ func (a *App) createDialog(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Modal(c, &f.Open, func() {
+	modal := ui.Modal(c, &f.Open, func() {
 		ui.Column(c).Width(440).Gap(8).Children(func() {
 			ui.Text(c, "Run container").FontSize(16).FontWeight(650).SingleLine()
 
@@ -225,6 +234,12 @@ func (a *App) createDialog(c *ui.Context) {
 			})
 		})
 	})
+	if modal.Dismissed() && f.Running {
+		// Escape or a click outside must not dismiss the form while a create is
+		// in flight: the result needs somewhere to land and a reopened form
+		// would permit an overlapping create.
+		f.Open = true
+	}
 }
 
 // createField is one labeled field of the Run container form: the caption is

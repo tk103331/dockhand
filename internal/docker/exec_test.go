@@ -105,6 +105,48 @@ func TestExecCancelClosesHijackedConnection(t *testing.T) {
 	}
 }
 
+func TestExecCapsOutputAndSetsTruncated(t *testing.T) {
+	c, _ := newFakeClient(t, "1.56")
+	res, err := c.Exec(context.Background(), "cbig", []string{"yes"}, false)
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if !res.Truncated {
+		t.Fatal("Truncated = false for output exceeding maxExecOutput")
+	}
+	if len(res.Output) != maxExecOutput {
+		t.Fatalf("Output length = %d, want capped at %d", len(res.Output), maxExecOutput)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("ExitCode = %d, want 0", res.ExitCode)
+	}
+}
+
+func TestExecWaitsForCompletionBeforeTrustingExitCode(t *testing.T) {
+	c, d := newFakeClient(t, "1.56")
+	res, err := c.Exec(context.Background(), "crunning", []string{"sh"}, false)
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	// The first ExecInspect reports Running=true with a default exit code 0;
+	// Exec must poll until the real exit code 5 is available.
+	if res.ExitCode != 5 {
+		t.Fatalf("ExitCode = %d, want 5 (not the Running=true default 0)", res.ExitCode)
+	}
+	if res.Truncated {
+		t.Fatal("Truncated = true for a small exec output")
+	}
+	inspects := 0
+	for _, req := range d.seen() {
+		if req == "GET /v1.56/exec/execrunning/json" {
+			inspects++
+		}
+	}
+	if inspects < 2 {
+		t.Fatalf("ExecInspect called %d times, want at least 2", inspects)
+	}
+}
+
 func TestExecInvalidArguments(t *testing.T) {
 	c, d := newFakeClient(t, "1.56")
 	ctx := context.Background()

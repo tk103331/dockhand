@@ -141,3 +141,90 @@ func TestDetailExecResultDiscardedAfterLeaving(t *testing.T) {
 		t.Fatalf("stale exec result applied: %+v", a.detail.exec)
 	}
 }
+
+func TestDetailExecCanceledOnNavigateAway(t *testing.T) {
+	sched := &manualScheduler{}
+	var execCtx context.Context
+	engine := &fakeEngine{
+		host: "unix:///x",
+		exec: func(ctx context.Context, _ string, _ []string, _ bool) (docker.ExecResult, error) {
+			execCtx = ctx
+			<-ctx.Done()
+			return docker.ExecResult{}, ctx.Err()
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	a.page = pageDetail
+	a.detail = detailState{ID: execContainerID}
+	a.detail.exec.Cmd = "sleep 30"
+	a.runExec()
+	if len(sched.jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(sched.jobs))
+	}
+	a.stopDetailActivity() // navigate away tears down the detail view
+	sched.runJob(0)
+	sched.runPosts()
+	if execCtx == nil || execCtx.Err() == nil {
+		t.Fatal("exec context not canceled on navigate away")
+	}
+	if a.detail.exec.Running || a.detail.exec.HasResult {
+		t.Fatalf("exec state after teardown = %+v", a.detail.exec)
+	}
+}
+
+func TestDetailExecCanceledOnWindowClose(t *testing.T) {
+	sched := &manualScheduler{}
+	var execCtx context.Context
+	engine := &fakeEngine{
+		host: "unix:///x",
+		exec: func(ctx context.Context, _ string, _ []string, _ bool) (docker.ExecResult, error) {
+			execCtx = ctx
+			<-ctx.Done()
+			return docker.ExecResult{}, ctx.Err()
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	a.page = pageDetail
+	a.detail = detailState{ID: execContainerID}
+	a.detail.exec.Cmd = "sleep 30"
+	a.runExec()
+	a.markClosed()
+	sched.runJob(0)
+	sched.runPosts()
+	if execCtx == nil || execCtx.Err() == nil {
+		t.Fatal("exec context not canceled on window close")
+	}
+}
+
+func TestExecStaleResultAcrossReopenDropped(t *testing.T) {
+	sched := &manualScheduler{}
+	engine := &fakeEngine{
+		host: "unix:///x",
+		exec: func(_ context.Context, _ string, cmd []string, _ bool) (docker.ExecResult, error) {
+			if cmd[0] == "A" {
+				return docker.ExecResult{Output: "A", ExitCode: 0}, nil
+			}
+			return docker.ExecResult{Output: "B", ExitCode: 0}, nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	defer a.markClosed()
+
+	a.openContainer(execContainerID, "web") // jobs[0]=inspect
+	a.detail.exec.Cmd = "A"
+	a.runExec()                             // jobs[1]=exec A
+	a.openContainer(execContainerID, "web") // reopen: jobs[2]=inspect
+	a.detail.exec.Cmd = "B"
+	a.runExec() // jobs[3]=exec B
+
+	sched.runJob(3) // B completes first
+	sched.runPosts()
+	if a.detail.exec.Output != "B" || !a.detail.exec.HasResult {
+		t.Fatalf("B result = %+v", a.detail.exec)
+	}
+	sched.runJob(1) // stale A completes late
+	sched.runPosts()
+	if a.detail.exec.Output != "B" {
+		t.Fatalf("stale A result overwrote B after reopening: %+v", a.detail.exec)
+	}
+}

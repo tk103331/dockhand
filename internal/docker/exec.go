@@ -5,24 +5,63 @@ import (
 	"context"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 )
 
+// maxExecOutput caps how much combined stdout/stderr a one-shot Exec keeps.
+// Output beyond the cap is still drained from the hijacked connection so the
+// command can finish, but it is discarded rather than buffered in memory.
+const maxExecOutput = 64 * 1024
+
+// execPollInterval is how long Exec waits between completion checks once the
+// output stream has been fully read and the exec is still running.
+const execPollInterval = 50 * time.Millisecond
+
 // ExecResult is the combined output and exit code of a one-shot Exec.
 type ExecResult struct {
 	Output   string
 	ExitCode int
+	// Truncated reports that Output exceeded maxExecOutput and was cut off.
+	Truncated bool
 }
+
+// cappedBuffer is an io.Writer that keeps at most limit bytes and discards the
+// rest, so a high-volume command cannot grow memory without bound. It always
+// accepts the full write so the caller keeps draining the stream to the end.
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *cappedBuffer) Write(p []byte) (int, error) {
+	if w.truncated {
+		return len(p), nil
+	}
+	if room := w.limit - w.buf.Len(); room <= 0 {
+		w.truncated = true
+	} else if len(p) > room {
+		_, _ = w.buf.Write(p[:room])
+		w.truncated = true
+	} else {
+		_, _ = w.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (w *cappedBuffer) String() string { return w.buf.String() }
 
 // Exec implements Engine.
 //
 // It creates an exec in the container, attaches to it, reads the combined
 // stdout/stderr stream (demultiplexed with stdcopy unless tty is true), then
-// inspects the exit code. There is no default timeout: the caller's context
-// bounds the command, and canceling it closes the hijacked connection. A
-// non-zero exit code is reported in ExecResult, not as an error.
+// waits for the exec to finish and inspects the exit code. There is no default
+// timeout: the caller's context bounds the command, and canceling it closes the
+// hijacked connection. A non-zero exit code is reported in ExecResult, not as
+// an error.
 func (c *Client) Exec(ctx context.Context, containerID string, cmd []string, tty bool) (ExecResult, error) {
 	ctx, cancel, e := c.prepareID(ctx, "Exec", containerID, 0)
 	if e != nil {
@@ -67,12 +106,12 @@ func (c *Client) Exec(ctx context.Context, containerID string, cmd []string, tty
 	stop := context.AfterFunc(ctx, func() { attach.Close() })
 	defer stop()
 
-	var out bytes.Buffer
+	out := &cappedBuffer{limit: maxExecOutput}
 	var readErr error
 	if tty {
-		_, readErr = io.Copy(&out, attach.Reader)
+		_, readErr = io.Copy(out, attach.Reader)
 	} else {
-		_, readErr = stdcopy.StdCopy(&out, &out, attach.Reader)
+		_, readErr = stdcopy.StdCopy(out, out, attach.Reader)
 	}
 	if readErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -81,9 +120,31 @@ func (c *Client) Exec(ctx context.Context, containerID string, cmd []string, tty
 		return ExecResult{}, c.wrap("Exec", readErr)
 	}
 
-	ins, err := c.cli.ExecInspect(ctx, create.ID, client.ExecInspectOptions{})
-	if err != nil {
-		return ExecResult{}, c.wrap("Exec", err)
+	// The output stream is fully read, but the exec may still be finalizing:
+	// moby reports Running=true with a default exit code of 0 until the process
+	// exits. Poll until completion (or the caller's context ends) so a "false
+	// success" is not returned, and confirm the daemon inspected the exec we
+	// created.
+	for {
+		ins, err := c.cli.ExecInspect(ctx, create.ID, client.ExecInspectOptions{})
+		if err != nil {
+			return ExecResult{}, c.wrap("Exec", err)
+		}
+		if id := strings.TrimSpace(ins.ID); id != "" && id != create.ID {
+			return ExecResult{}, &Error{
+				Op:      "Exec",
+				Kind:    KindUnknown,
+				Host:    c.host,
+				Message: "The Docker daemon returned a mismatched exec identity.",
+			}
+		}
+		if !ins.Running {
+			return ExecResult{Output: out.String(), ExitCode: ins.ExitCode, Truncated: out.truncated}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return ExecResult{}, c.wrap("Exec", ctx.Err())
+		case <-time.After(execPollInterval):
+		}
 	}
-	return ExecResult{Output: out.String(), ExitCode: ins.ExitCode}, nil
 }

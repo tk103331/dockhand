@@ -181,3 +181,35 @@ func TestFormatPullProgress(t *testing.T) {
 		t.Fatalf("formatPullProgress error = %q", got)
 	}
 }
+
+func TestPullCanceledOnNavigateAway(t *testing.T) {
+	sched := &manualScheduler{}
+	var pullCtx context.Context
+	engine := &fakeEngine{
+		host: "unix:///x",
+		pull: func(ctx context.Context, _ string, _ func(docker.PullProgress)) (docker.PullResult, error) {
+			pullCtx = ctx
+			<-ctx.Done()
+			return docker.PullResult{}, ctx.Err()
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	a.page = pageImages
+	a.pullRef = "alpine"
+	a.pullImage()
+	if !a.pullRunning {
+		t.Fatal("pull not marked running")
+	}
+	if len(sched.jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(sched.jobs))
+	}
+	a.navigate(pageContainers) // leaving Images stops the pull
+	if a.pullRunning {
+		t.Fatal("pull still running after navigating away")
+	}
+	sched.runJob(0)
+	sched.runPosts()
+	if pullCtx == nil || pullCtx.Err() == nil {
+		t.Fatal("pull context not canceled on navigate away")
+	}
+}

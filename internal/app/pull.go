@@ -111,6 +111,18 @@ func (a *App) pullImage() {
 	})
 }
 
+// stopPull cancels an in-flight image pull, invalidates its result and clears
+// the running state so the Pull control is usable again. It runs on the UI
+// thread and is called when leaving the Images page or closing the window.
+func (a *App) stopPull() {
+	a.pullSeq++
+	if a.pullCancel != nil {
+		a.pullCancel()
+		a.pullCancel = nil
+	}
+	a.pullRunning = false
+}
+
 // appendPullStatus adds one line to the pull status tail, dropping the oldest
 // beyond maxPullStatus. It runs on the UI thread.
 func (a *App) appendPullStatus(line string) {

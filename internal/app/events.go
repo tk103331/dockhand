@@ -15,7 +15,9 @@ const maxEvents = 500
 // UI thread via runAsync and posts each event to the UI thread; the
 // subscription is canceled by stopEvents (navigate away, pause, close) and
 // the reader exits on ctx.Done even if a broken engine fails to close its
-// channel.
+// channel. Subscription failures — an immediate connection error or a later
+// mid-stream decode error — are rendered on the events page rather than
+// discarded.
 func (a *App) startEvents() {
 	a.stopEvents()
 	a.eventsPaused = false
@@ -38,7 +40,7 @@ func (a *App) startEvents() {
 
 	engine := a.engine
 	a.runAsync(func() {
-		ch, err := engine.Events(ctx, "")
+		stream, err := engine.Events(ctx, "")
 		if err != nil {
 			cancel()
 			a.post(func() {
@@ -63,24 +65,31 @@ func (a *App) startEvents() {
 			}
 			a.eventsErr = ""
 		})
-		if ch == nil {
+
+		var eventsCh <-chan docker.Event
+		if stream.Events == nil {
 			// A contract-violating engine returned no stream; treat it as an
 			// empty one instead of blocking on a nil channel.
-			cancel()
-			a.post(func() {
-				if a.closed || seq != a.eventsSeq {
-					return
-				}
-				a.eventsStreaming = false
-				a.eventsCancel = nil
-			})
-			return
+			ch := make(chan docker.Event)
+			close(ch)
+			eventsCh = ch
+		} else {
+			eventsCh = stream.Events
 		}
+		var errCh <-chan error
+		if stream.Err == nil {
+			ch := make(chan error)
+			close(ch)
+			errCh = ch
+		} else {
+			errCh = stream.Err
+		}
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case ev, ok := <-ch:
+			case ev, ok := <-eventsCh:
 				if !ok {
 					a.post(func() {
 						if a.closed || seq != a.eventsSeq {
@@ -101,6 +110,28 @@ func (a *App) startEvents() {
 					}
 					a.prependEvent(got)
 				})
+			case err, ok := <-errCh:
+				if !ok {
+					// The subscription ended without an error; keep waiting for
+					// the events channel to close.
+					errCh = nil
+					continue
+				}
+				if err == nil {
+					continue
+				}
+				a.post(func() {
+					if a.closed || seq != a.eventsSeq {
+						return
+					}
+					a.eventsState = LoadError
+					a.eventsErr = docker.UserMessage(err)
+					a.eventsErrKind = docker.KindOf(err)
+					a.eventsStreaming = false
+					a.eventsCancel = nil
+					a.noteDaemonError(err)
+				})
+				return
 			}
 		}
 	})
@@ -122,6 +153,11 @@ func (a *App) toggleEvents() {
 	if a.eventsStreaming {
 		a.eventsPaused = true
 		a.stopEvents()
+		if a.eventsState == LoadLoading {
+			// Pausing before the subscription finished loading must not strand
+			// the page on "Subscribing…" forever.
+			a.eventsState = LoadLoaded
+		}
 		a.invalidate()
 		return
 	}

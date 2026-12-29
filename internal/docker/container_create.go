@@ -11,6 +11,15 @@ import (
 	"github.com/moby/moby/client"
 )
 
+// ContainerCreateResult is the outcome of ContainerCreate. When creation
+// succeeds but AutoStart fails, ID holds the created container and StartErr
+// the distinct start failure, so the caller can offer a Start retry instead
+// of creating a duplicate or hitting a name conflict.
+type ContainerCreateResult struct {
+	ID       string
+	StartErr error
+}
+
 // PortSpec describes one published port for ContainerCreate.
 type PortSpec struct {
 	// HostPort is the host port to publish on; 0 lets Docker choose one.
@@ -90,17 +99,19 @@ func parseRestartPolicy(s string) (container.RestartPolicy, error) {
 
 // ContainerCreate implements Engine. It builds the daemon's container config
 // and host config from spec, creates the container, optionally starts it, and
-// returns the new container ID.
-func (c *Client) ContainerCreate(ctx context.Context, spec ContainerSpec) (string, error) {
+// returns the new container ID. When creation succeeds but starting fails, the
+// result carries the ID and a distinct StartErr rather than an error, so the
+// created container is not lost.
+func (c *Client) ContainerCreate(ctx context.Context, spec ContainerSpec) (ContainerCreateResult, error) {
 	ctx, cancel, e := c.prepare(ctx, "ContainerCreate", c.unaryTimeout())
 	if e != nil {
-		return "", e
+		return ContainerCreateResult{}, e
 	}
 	defer cancel()
 
 	image := strings.TrimSpace(spec.Image)
 	if image == "" {
-		return "", &Error{
+		return ContainerCreateResult{}, &Error{
 			Op:      "ContainerCreate",
 			Kind:    KindInvalid,
 			Host:    c.host,
@@ -109,7 +120,7 @@ func (c *Client) ContainerCreate(ctx context.Context, spec ContainerSpec) (strin
 	}
 	restartPolicy, err := parseRestartPolicy(spec.RestartPolicy)
 	if err != nil {
-		return "", &Error{
+		return ContainerCreateResult{}, &Error{
 			Op:      "ContainerCreate",
 			Kind:    KindInvalid,
 			Host:    c.host,
@@ -131,7 +142,7 @@ func (c *Client) ContainerCreate(ctx context.Context, spec ContainerSpec) (strin
 	for _, ps := range spec.Ports {
 		port, binding, err := ps.PortBinding()
 		if err != nil {
-			return "", &Error{
+			return ContainerCreateResult{}, &Error{
 				Op:      "ContainerCreate",
 				Kind:    KindInvalid,
 				Host:    c.host,
@@ -155,10 +166,10 @@ func (c *Client) ContainerCreate(ctx context.Context, spec ContainerSpec) (strin
 		Name:       strings.TrimSpace(spec.Name),
 	})
 	if err != nil {
-		return "", c.wrap("ContainerCreate", err)
+		return ContainerCreateResult{}, c.wrap("ContainerCreate", err)
 	}
 	if strings.TrimSpace(res.ID) == "" {
-		return "", &Error{
+		return ContainerCreateResult{}, &Error{
 			Op:      "ContainerCreate",
 			Kind:    KindUnknown,
 			Host:    c.host,
@@ -167,8 +178,8 @@ func (c *Client) ContainerCreate(ctx context.Context, spec ContainerSpec) (strin
 	}
 	if spec.AutoStart {
 		if _, err := c.cli.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
-			return "", c.wrap("ContainerCreate", err)
+			return ContainerCreateResult{ID: res.ID, StartErr: c.wrap("Start", err)}, nil
 		}
 	}
-	return res.ID, nil
+	return ContainerCreateResult{ID: res.ID}, nil
 }

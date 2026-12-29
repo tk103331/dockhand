@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
 
 	"dockhand/internal/docker"
@@ -70,10 +71,10 @@ func TestContainersRunDialogCreatesAndOpensDetail(t *testing.T) {
 		logs: func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("")), nil
 		},
-		create: func(_ context.Context, spec docker.ContainerSpec) (string, error) {
+		create: func(_ context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error) {
 			createCalls++
 			gotSpec = spec
-			return newID, nil
+			return docker.ContainerCreateResult{ID: newID}, nil
 		},
 	}
 	a, tt := newContainersApp(t, engine)
@@ -151,9 +152,9 @@ func TestCreateFormValidationAndEngineError(t *testing.T) {
 	createCalls := 0
 	engine := &fakeEngine{
 		host: "unix:///x",
-		create: func(context.Context, docker.ContainerSpec) (string, error) {
+		create: func(context.Context, docker.ContainerSpec) (docker.ContainerCreateResult, error) {
 			createCalls++
-			return "", &docker.Error{Op: "ContainerCreate", Kind: docker.KindNotFound, Host: "unix:///x", Message: errMsg}
+			return docker.ContainerCreateResult{}, &docker.Error{Op: "ContainerCreate", Kind: docker.KindNotFound, Host: "unix:///x", Message: errMsg}
 		},
 	}
 	a, tt := newContainersApp(t, engine)
@@ -217,5 +218,114 @@ func TestCreateFormNilEngineShowsInlineError(t *testing.T) {
 	}
 	if !a.create.Open || a.create.Running {
 		t.Fatalf("dialog state: %+v", a.create)
+	}
+}
+
+func TestCreateFormStaysOpenWhileRunning(t *testing.T) {
+	sched := &manualScheduler{}
+	release := make(chan struct{})
+	engine := &fakeEngine{
+		host: "unix:///x",
+		create: func(_ context.Context, _ docker.ContainerSpec) (docker.ContainerCreateResult, error) {
+			<-release
+			return docker.ContainerCreateResult{ID: "newid"}, nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	defer a.markClosed()
+	tt := ui.NewTester(a.view, 1040, 720)
+	tt.Frame()
+	click(t, tt, "Run container")
+	a.create.Image = "alpine:latest"
+	tt.Frame()
+	click(t, tt, "Create container")
+	if !a.create.Running || !a.create.Open {
+		t.Fatalf("create state: %+v", a.create)
+	}
+	// Escape must not dismiss the form while a create is in flight.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.create.Open {
+		t.Fatal("create form closed while a create was running")
+	}
+	close(release)
+}
+
+func TestCreateStaleResultAcrossReopenDropped(t *testing.T) {
+	sched := &manualScheduler{}
+	engine := &fakeEngine{
+		host: "unix:///x",
+		create: func(_ context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error) {
+			if spec.Name == "first" {
+				return docker.ContainerCreateResult{ID: "firstid"}, nil
+			}
+			return docker.ContainerCreateResult{ID: "secondid"}, nil
+		},
+	}
+	a := New(Options{Engine: engine, Version: "0.1.0", RuntimeOS: "darwin", Async: sched.async, Post: sched.post})
+	defer a.markClosed()
+
+	a.openCreateForm()
+	a.create.Image = "alpine"
+	a.create.Name = "first"
+	a.createContainer() // generation 1, job 0
+
+	a.openCreateForm() // reopening resets the form but not the generation
+	a.create.Image = "alpine"
+	a.create.Name = "second"
+	a.createContainer() // generation 2, job 1
+
+	sched.runJob(1) // second completes first
+	sched.runPosts()
+	if a.detail.ID != "secondid" {
+		t.Fatalf("second create detail ID = %q", a.detail.ID)
+	}
+	sched.runJob(0) // stale first completes late
+	sched.runPosts()
+	if a.detail.ID != "secondid" {
+		t.Fatalf("stale first create overwrote second: detail.ID=%q", a.detail.ID)
+	}
+}
+
+func TestCreateAutoStartFailureKeepsContainerAndOffersStart(t *testing.T) {
+	const newID = "c4cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	engine := &fakeEngine{
+		host: "unix:///var/run/docker.sock",
+		list: func(context.Context, bool) ([]container.Summary, error) { return viewTestContainers(), nil },
+		inspect: func(_ context.Context, id string) (container.InspectResponse, error) {
+			ins := sampleInspect(false) // not running
+			ins.ID = id
+			return ins, nil
+		},
+		logs: func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("")), nil
+		},
+		create: func(context.Context, docker.ContainerSpec) (docker.ContainerCreateResult, error) {
+			return docker.ContainerCreateResult{
+				ID:       newID,
+				StartErr: &docker.Error{Op: "Start", Kind: docker.KindConflict, Host: "unix:///var/run/docker.sock", Message: "Docker refused the request: image is not available"},
+			}, nil
+		},
+	}
+	a, tt := newContainersApp(t, engine)
+	a.RefreshContainers()
+	tt.Frame()
+	click(t, tt, "Run container")
+	click(t, tt, "Image")
+	tt.Type("alpine:latest")
+	tt.Frame()
+	click(t, tt, "Create container")
+
+	if a.create.Open || a.create.Running {
+		t.Fatalf("dialog state after start failure: %+v", a.create)
+	}
+	if a.Page() != pageDetail || a.detail.ID != newID {
+		t.Fatalf("page=%q detail.ID=%q, want detail of %q", a.Page(), a.detail.ID, newID)
+	}
+	if !a.notice.err || !strings.Contains(a.notice.text, "could not be started") {
+		t.Fatalf("notice = %+v", a.notice)
+	}
+	if !tt.HasText("Start") {
+		t.Fatalf("detail should offer Start for the stopped container; texts: %v", tt.Texts())
 	}
 }

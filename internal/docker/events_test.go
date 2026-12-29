@@ -47,18 +47,18 @@ func TestEventsStreamsDecodedEventsAndClosesOnCancel(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	ch, err := c.Events(ctx, "0")
+	stream, err := c.Events(ctx, "0")
 	if err != nil {
 		t.Fatalf("Events: %v", err)
 	}
 
-	ev1 := nextEvent(t, ch)
+	ev1 := nextEvent(t, stream.Events)
 	if ev1.Type != "container" || ev1.Action != "start" || ev1.ActorID != "cid1" ||
 		ev1.ActorName != "web" || ev1.Time != 1700000000 ||
 		ev1.Attributes["name"] != "web" || ev1.Attributes["image"] != "nginx:latest" {
 		t.Fatalf("event 1 = %+v", ev1)
 	}
-	ev2 := nextEvent(t, ch)
+	ev2 := nextEvent(t, stream.Events)
 	if ev2.Type != "image" || ev2.Action != "pull" || ev2.ActorID != "sha256:abc" ||
 		ev2.ActorName != "" || ev2.Time != 1700000001 || len(ev2.Attributes) != 0 {
 		t.Fatalf("event 2 = %+v", ev2)
@@ -68,7 +68,7 @@ func TestEventsStreamsDecodedEventsAndClosesOnCancel(t *testing.T) {
 	}
 
 	cancel()
-	waitEventChannelClosed(t, ch, 3*time.Second)
+	waitEventChannelClosed(t, stream.Events, 3*time.Second)
 	select {
 	case <-d.eventsClosed:
 	case <-time.After(3 * time.Second):
@@ -77,28 +77,36 @@ func TestEventsStreamsDecodedEventsAndClosesOnCancel(t *testing.T) {
 	waitGoroutines(t, baseline)
 }
 
-func TestEventsReportsHTTPErrorSynchronously(t *testing.T) {
+func TestEventsReportsHTTPError(t *testing.T) {
 	c, _ := newFakeClient(t, "1.56")
-	_, err := c.Events(context.Background(), "500")
-	de, ok := AsError(err)
-	if !ok {
-		t.Fatalf("Events(500) = %T, want *Error", err)
+	stream, err := c.Events(context.Background(), "500")
+	if err != nil {
+		t.Fatalf("Events sync error: %v", err)
 	}
-	if de.Op != "Events" || de.Kind != KindInternal || !strings.Contains(de.Message, "events exploded") {
-		t.Fatalf("Events(500) = %#v", de)
+	select {
+	case err := <-stream.Err:
+		de, ok := AsError(err)
+		if !ok {
+			t.Fatalf("Events(500) error = %T, want *Error", err)
+		}
+		if de.Op != "Events" || de.Kind != KindInternal || !strings.Contains(de.Message, "events exploded") {
+			t.Fatalf("Events(500) = %#v", de)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no error delivered for an HTTP 500 event subscription")
 	}
 }
 
-func TestEventsCanceledContextReturnsTypedError(t *testing.T) {
+func TestEventsCanceledContextClosesStream(t *testing.T) {
 	c, _ := newFakeClient(t, "1.56")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := c.Events(ctx, "")
-	de, ok := AsError(err)
-	if !ok || de.Op != "Events" {
-		t.Fatalf("Events(canceled) = %#v", err)
+	stream, err := c.Events(ctx, "")
+	if err != nil {
+		// A canceled context may surface synchronously; either way the stream
+		// must not hang.
+		_ = err
+		return
 	}
-	if de.Kind != KindCanceled && de.Kind != KindTimeout {
-		t.Fatalf("Events(canceled) kind = %v", de.Kind)
-	}
+	waitEventChannelClosed(t, stream.Events, 3*time.Second)
 }

@@ -88,3 +88,12 @@ func TestImagePullHTTPErrorAndInvalidReference(t *testing.T) {
 		t.Fatalf("ImagePull(malformed) = %#v, want invalid", err)
 	}
 }
+
+func TestImagePullRejectsEmptyAndInterruptedStreams(t *testing.T) {
+	c, _ := newFakeClient(t, "1.56")
+	for _, ref := range []string{"emptybody", "whitespace", "interrupted"} {
+		if _, err := c.ImagePull(context.Background(), ref, nil); err == nil {
+			t.Errorf("ImagePull(%s) succeeded, want an error for a stream with no complete pull", ref)
+		}
+	}
+}

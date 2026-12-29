@@ -41,6 +41,7 @@ func newContainersApp(t *testing.T, engine *fakeEngine) (*App, *ui.Tester) {
 	a := New(syncOpts(engine))
 	tt := ui.NewTester(a.view, 1040, 720)
 	tt.Frame()
+	t.Cleanup(a.markClosed)
 	return a, tt
 }
 
