@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/ELY-Open-Source/CrychicUI/sound"
@@ -48,7 +49,7 @@ type Page string
 
 const (
 	pageContainers Page = "containers"
-	pageDetail     Page = "detail" // one container: inspect summary and logs
+	pageDetail     Page = "detail"
 	pageImages     Page = "images"
 	pageVolumes    Page = "volumes"
 	pageNetworks   Page = "networks"
@@ -90,11 +91,12 @@ type notice struct {
 	err  bool
 }
 
-// detailState is the container detail view: inspect summary and log stream.
+// detailState holds the open container and its tab state.
 // Every field the view reads is a signal so that, when a background fetch
 // posts its result on the UI thread and sets one, the bound element updates.
 // The plain fields (sequences and cancel funcs) are internal bookkeeping.
 type detailState struct {
+	Tab  *ui.Signal[string]
 	ID   *ui.Signal[string]
 	Name *ui.Signal[string]
 	Tty  *ui.Signal[bool] // set once Inspect loaded; decides whether logs are multiplexed
@@ -115,14 +117,14 @@ type detailState struct {
 	LogsStreaming *ui.Signal[bool]
 	logsCancel    context.CancelFunc
 
-	// Stats and one-shot exec state while the detail page is open.
 	stats statsState
-	exec  execState
+	shell terminalState
 }
 
 // newDetailState builds the signal fields of a fresh detail view.
 func newDetailState() detailState {
 	return detailState{
+		Tab:            ui.NewSignal(tabOverview),
 		ID:             ui.NewSignal(""),
 		Name:           ui.NewSignal(""),
 		Tty:            ui.NewSignal(false),
@@ -138,7 +140,7 @@ func newDetailState() detailState {
 		LogsFollow:     ui.NewSignal(true),
 		LogsStreaming:  ui.NewSignal(false),
 		stats:          newStatsState(),
-		exec:           newExecState(),
+		shell:          newTerminalState(),
 	}
 }
 
@@ -252,8 +254,9 @@ type App struct {
 	networksSeq     int
 
 	// Container detail state.
-	detail    detailState
-	detailGen int // monotonically increasing; invalidates in-flight detail work on reopen/close
+	shellWorkers sync.WaitGroup
+	detail       detailState
+	detailGen    int // monotonically increasing; invalidates in-flight detail work on reopen/close
 
 	// Events view state.
 	events          *ui.Signal[[]eventEntry] // newest first, at most maxEvents
@@ -681,16 +684,6 @@ func (a *App) refreshPage(p Page) {
 	}
 }
 
-// stopExec cancels any one-shot exec still in flight and discards its result.
-func (a *App) stopExec() {
-	if a.detail.exec.cancel != nil {
-		a.detail.exec.cancel()
-		a.detail.exec.cancel = nil
-	}
-	a.detail.exec.Seq++
-	a.detail.exec.Running.Set(false)
-}
-
 // stopDetailActivity cancels the streams and pending work tied to the open
 // container detail view: the log stream, the stats poller and any running
 // exec. It runs on the UI thread.
@@ -698,7 +691,7 @@ func (a *App) stopDetailActivity() {
 	a.detailGen++
 	a.stopLogs()
 	a.stopStatsPoll()
-	a.stopExec()
+	a.stopTerminal()
 	a.detail.LogsSeq++
 	a.detail.InspectSeq++
 }
@@ -764,16 +757,11 @@ func (a *App) markClosed() {
 	a.volumesSeq++
 	a.networksSeq++
 	a.daemonSeq++
-	a.detailGen++
-	a.detail.InspectSeq++
-	a.detail.LogsSeq++
-	a.stopExec()
+	a.stopDetailActivity()
 	a.confirm.Set(nil)
 	a.create.Open.Set(false)
 	a.createGen++
 	a.create.Running.Set(false)
-	a.stopLogs()
-	a.stopStatsPoll()
 	a.stopEvents()
 	a.stopAutoRefresh()
 	a.stopPull()

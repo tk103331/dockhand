@@ -123,41 +123,54 @@ func (c *Client) Exec(ctx context.Context, containerID string, cmd []string, tty
 		return ExecResult{}, c.wrap("Exec", readErr)
 	}
 
-	// The output stream is fully read, but the exec may still be finalizing:
-	// moby reports Running=true with a default exit code of 0 until the process
-	// exits. Poll until completion (or the caller's context ends) so a "false
-	// success" is not returned, and confirm the daemon inspected the exec we
-	// created.
+	code, err := c.waitExec(ctx, "Exec", create.ID)
+	if err != nil {
+		return ExecResult{}, err
+	}
+	return ExecResult{Output: out.String(), ExitCode: code, Truncated: out.truncated}, nil
+}
+
+// The stream can end before the process exits. Docker reports a provisional
+// zero while Running, so only trust a final result for the requested exec.
+func (c *Client) waitExec(ctx context.Context, op, id string) (int, error) {
 	for {
-		ins, err := c.cli.ExecInspect(ctx, create.ID, client.ExecInspectOptions{})
+		ins, err := c.inspectExec(ctx, op, id)
 		if err != nil {
-			return ExecResult{}, c.wrap("Exec", err)
-		}
-		switch id := strings.TrimSpace(ins.ID); {
-		case id == "":
-			// An inspected exec with no identity cannot be the exec we created;
-			// a daemon returning {} must not be treated as a successful exit.
-			return ExecResult{}, &Error{
-				Op:      "Exec",
-				Kind:    KindUnknown,
-				Host:    c.host,
-				Message: "The Docker daemon did not return an exec identity.",
-			}
-		case id != create.ID:
-			return ExecResult{}, &Error{
-				Op:      "Exec",
-				Kind:    KindUnknown,
-				Host:    c.host,
-				Message: "The Docker daemon returned a mismatched exec identity.",
-			}
+			return -1, err
 		}
 		if !ins.Running {
-			return ExecResult{Output: out.String(), ExitCode: ins.ExitCode, Truncated: out.truncated}, nil
+			return ins.ExitCode, nil
 		}
 		select {
 		case <-ctx.Done():
-			return ExecResult{}, c.wrap("Exec", ctx.Err())
+			return -1, c.wrap(op, ctx.Err())
 		case <-time.After(execPollInterval):
 		}
 	}
+}
+
+func (c *Client) inspectExec(ctx context.Context, op, execID string) (client.ExecInspectResult, error) {
+	ins, err := c.cli.ExecInspect(ctx, execID, client.ExecInspectOptions{})
+	if err != nil {
+		return client.ExecInspectResult{}, c.wrap(op, err)
+	}
+	switch id := strings.TrimSpace(ins.ID); {
+	case id == "":
+		// An inspected exec with no identity cannot be the exec we created;
+		// a daemon returning {} must not be treated as a successful exit.
+		return client.ExecInspectResult{}, &Error{
+			Op:      op,
+			Kind:    KindUnknown,
+			Host:    c.host,
+			Message: "The Docker daemon did not return an exec identity.",
+		}
+	case id != execID:
+		return client.ExecInspectResult{}, &Error{
+			Op:      op,
+			Kind:    KindUnknown,
+			Host:    c.host,
+			Message: "The Docker daemon returned a mismatched exec identity.",
+		}
+	}
+	return ins, nil
 }

@@ -30,6 +30,33 @@ type fakeDaemon struct {
 	execSlowClosed  chan struct{}
 	eventsClosed    chan struct{}
 	execRunningSeen bool
+	execStuckSeen   int          // creates recorded for a session that never exits
+	execStuckDone   bool         // when set, the stuck exec reports its real exit
+	execCreateReqs  []execCreate // every POST /containers/{id}/exec body
+}
+
+// execCreate is one exec creation the daemon accepted, for tests that must
+// tell the session's own exec from a cleanup request.
+type execCreate struct {
+	container string
+	body      []byte
+}
+
+func (d *fakeDaemon) execCreates() []execCreate {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]execCreate(nil), d.execCreateReqs...)
+}
+
+func (d *fakeDaemon) saveExecCreate(r *http.Request, container string) {
+	var b []byte
+	if r.Body != nil {
+		b, _ = io.ReadAll(r.Body)
+	}
+	d.mu.Lock()
+	d.lastBody = b
+	d.execCreateReqs = append(d.execCreateReqs, execCreate{container: container, body: append([]byte(nil), b...)})
+	d.mu.Unlock()
 }
 
 func (d *fakeDaemon) saveBody(r *http.Request) {
@@ -242,7 +269,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "volume is in use - [c1]")
 	case strings.HasPrefix(route, "/containers/") && strings.HasSuffix(route, "/exec") && r.Method == http.MethodPost:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "/containers/"), "/exec")
-		d.saveBody(r)
+		d.saveExecCreate(r, id)
 		switch id {
 		case "c1":
 			writeJSON(w, http.StatusCreated, `{"Id":"exec1"}`)
@@ -258,6 +285,17 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusCreated, `{"Id":"execempty"}`)
 		case "cmismatch":
 			writeJSON(w, http.StatusCreated, `{"Id":"execmismatch"}`)
+		case "cstuck":
+			// The session's exec never finishes; the cleanup exec does.
+			d.mu.Lock()
+			d.execStuckSeen++
+			n := d.execStuckSeen
+			d.mu.Unlock()
+			if n == 1 {
+				writeJSON(w, http.StatusCreated, `{"Id":"execstuck"}`)
+			} else {
+				writeJSON(w, http.StatusCreated, `{"Id":"execkill"}`)
+			}
 		case "missing":
 			writeErr(w, http.StatusNotFound, "No such container: missing")
 		default:
@@ -284,8 +322,18 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "/exec/execmismatch/start" && r.Method == http.MethodPost:
 		_, _ = io.Copy(io.Discard, r.Body)
 		d.hijackExec(w, false)
+	case route == "/exec/execstuck/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExec(w, true)
+	case route == "/exec/execkill/start" && r.Method == http.MethodPost:
+		_, _ = io.Copy(io.Discard, r.Body)
+		d.hijackExec(w, false)
 	case route == "/exec/exec1/json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"exec1","Running":false,"ExitCode":7,"Pid":42}`)
+	case route == "/exec/exectty/resize" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusOK)
+	case route == "/exec/execslow/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"ID":"execslow","Running":false,"ExitCode":0}`)
 	case route == "/exec/exectty/json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"exectty","Running":false,"ExitCode":0,"Pid":43}`)
 	case route == "/exec/execbig/json" && r.Method == http.MethodGet:
@@ -309,6 +357,19 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "/exec/execmismatch/json" && r.Method == http.MethodGet:
 		// The daemon inspected a different exec than the one we created.
 		writeJSON(w, http.StatusOK, `{"ID":"execother","Running":false,"ExitCode":0}`)
+	case route == "/exec/execstuck/json" && r.Method == http.MethodGet:
+		// The TTY ended, but the daemon keeps reporting the exec as running
+		// until a test says it finished.
+		d.mu.Lock()
+		done := d.execStuckDone
+		d.mu.Unlock()
+		if done {
+			writeJSON(w, http.StatusOK, `{"ID":"execstuck","Running":false,"ExitCode":137,"Pid":46}`)
+		} else {
+			writeJSON(w, http.StatusOK, `{"ID":"execstuck","Running":true,"ExitCode":0,"Pid":46}`)
+		}
+	case route == "/exec/execkill/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"ID":"execkill","Running":false,"ExitCode":0,"Pid":47}`)
 	case route == "/containers/c1/stats" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{
 			"id":"c1",

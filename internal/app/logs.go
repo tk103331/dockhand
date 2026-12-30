@@ -81,7 +81,7 @@ func scanLogLines(ctx context.Context, reader io.ReadCloser, lines chan<- string
 func (a *App) loadLogs() {
 	d := &a.detail
 	id := d.ID.Get()
-	if id == "" {
+	if id == "" || d.Tab.Get() != tabLogs || d.InspectState.Get() != LoadLoaded {
 		return
 	}
 	a.stopLogs()

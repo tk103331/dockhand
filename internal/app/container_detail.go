@@ -8,6 +8,7 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/ELY-Open-Source/CrychicUI/navigation"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -16,7 +17,7 @@ import (
 	"dockhand/internal/docker"
 )
 
-// defaultLogTail is the number of log lines loaded when the detail view opens.
+// defaultLogTail is the number of log lines loaded when the Logs tab opens.
 const defaultLogTail = "200"
 
 // logTailOptions are the line counts offered by the log viewer.
@@ -29,8 +30,14 @@ type logLine struct {
 	text string
 }
 
-// openContainer switches to the detail view of a container and loads its
-// inspect summary and logs.
+const (
+	tabOverview = "Overview"
+	tabLogs     = "Logs"
+	tabStats    = "Stats"
+	tabShell    = "Shell"
+)
+
+// openContainer starts on Overview. Other tabs load on demand.
 func (a *App) openContainer(id, name string) {
 	a.stopDetailActivity()
 	a.detail = newDetailState()
@@ -40,7 +47,6 @@ func (a *App) openContainer(id, name string) {
 	a.sidebarSel.Set(string(pageDetail))
 	a.notice.Set(notice{})
 	a.refreshDetail()
-	a.startStatsPoll()
 }
 
 // refreshDetail reloads the inspect summary of the container shown and
@@ -63,6 +69,7 @@ func (a *App) refreshDetail() {
 	a.detail.Logs.Set(nil)
 	a.detail.LogsBase.Set(0)
 	if a.engine == nil {
+		a.stopDetailActivity()
 		a.detail.InspectState.Set(LoadError)
 		a.detail.InspectErr.Set("Docker is not configured: no engine is available.")
 		a.detail.InspectErrKind.Set(docker.KindUnavailable)
@@ -82,6 +89,7 @@ func (a *App) refreshDetail() {
 				return
 			}
 			if err != nil {
+				a.stopDetailActivity()
 				a.detail.InspectState.Set(LoadError)
 				a.detail.InspectErr.Set(docker.UserMessage(err))
 				a.detail.InspectErrKind.Set(docker.KindOf(err))
@@ -98,13 +106,60 @@ func (a *App) refreshDetail() {
 					a.detail.Name.Set(n)
 				}
 			}
-			a.loadLogs()
+			// Start the selected tab's work that refreshDetail reset: logs
+			// reload for the new TTY setting, and a stats poll stopped by an
+			// earlier inspect error resumes (a first watch pass now starts
+			// nothing).
+			switch a.detail.Tab.Get() {
+			case tabLogs:
+				a.loadLogs()
+			case tabStats:
+				a.startStatsPoll()
+			}
 		})
 	})
 }
 
-// detailView draws one container: header with actions, the inspect summary
-// and the log viewer.
+// switchDetailTab runs for both pointer and programmatic selection.
+func (a *App) switchDetailTab(tab, prev string) {
+	// The watch's first pass has no previous tab: openContainer and
+	// refreshDetail start the default tab's work themselves. Starting here
+	// would silently open a new shell when the tabs return after an inspect
+	// error, without the user asking for one.
+	if prev == "" {
+		return
+	}
+	d := &a.detail
+	switch prev {
+	case tabLogs:
+		d.LogsSeq++
+		a.stopLogs()
+	case tabStats:
+		a.stopStatsPoll()
+	case tabShell:
+		a.stopTerminal()
+	}
+	if a.closed || a.page.Get() != pageDetail {
+		return
+	}
+	switch tab {
+	case tabOverview:
+		// Nothing to start.
+	case tabLogs:
+		// Preserve the snapshot when the user paused following.
+		if !d.LogsStreaming.Get() && (d.LogsFollow.Get() || d.LogsState.Get() != LoadLoaded) {
+			a.loadLogs()
+		}
+	case tabStats:
+		a.startStatsPoll()
+	case tabShell:
+		a.startTerminal()
+	default:
+		// An unknown tab value falls back to the summary.
+		d.Tab.Set(tabOverview)
+	}
+}
+
 func (a *App) detailView() {
 	d := &a.detail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
@@ -132,23 +187,19 @@ func (a *App) detailView() {
 			})
 		})
 	}, func() {
-		body := ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(12))
-		size := body.Size()
-		// Let logs fill the left column unless the inspect panel leaves too little room.
-		scroll := s.When(func() bool { return size.Get().Height < 370 }, s.Overflow(s.Scroll))
-		body.Children(func() {
-			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill), s.Gap(10), scroll).Children(func() {
-				a.inspectSection()
+		navigation.UnderlineTabs("Container sections", []string{tabOverview, tabLogs, tabStats, tabShell}, d.Tab).Style(s.NoShrink(true))
+		ui.Watch(d.Tab.Get, a.switchDetailTab)
+		ui.DynamicOn(d.Tab.Get, func(tab string) {
+			switch tab {
+			case tabLogs:
 				a.logsSection()
-			})
-			// The two cards can exceed the viewport even at intermediate heights.
-			// Give Exec any spare room inside the scrollable column.
-			ui.ScrollView().Style(s.Width(320), s.When(compactWindow(), s.Width(284)), s.NoShrink(true), s.Height(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.MinHeight(s.Fill), s.Gap(10)).Children(func() {
-					a.statsSection()
-					a.execSection()
-				})
-			})
+			case tabStats:
+				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(a.statsSection)
+			case tabShell:
+				a.terminalSection()
+			default:
+				a.inspectSection()
+			}
 		})
 	})
 }
@@ -192,7 +243,7 @@ func (a *App) inspectSection() {
 		ins := d.Inspect.Get()
 		layout.Panel(func() {
 			sectionHeading("Inspect", "clipboard-list")
-			ui.ScrollView().Style(s.MaxHeight(198), s.When(compactWindow(), s.MaxHeight(148)), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 					inspectRow("ID", insID(ins, d.ID.Peek()), true)
 					image := ins.Image
@@ -222,7 +273,7 @@ func (a *App) inspectSection() {
 					}
 				})
 			})
-		}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
+		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
 	})
 }
 
@@ -274,7 +325,7 @@ func inspectStateLabel(st *container.State) string {
 func (a *App) logsSection() {
 	d := &a.detail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		sectionHeading("Logs", "scroll-text")
+		sectionHeading("Container output", "scroll-text")
 		ui.Spacer()
 		choice.Dropdown("Log lines", logTailOptions, d.LogsTail).Key("logs-tail").Style(s.Width(76), s.MinWidth(76), s.Height(28), s.Padding(2, 6)).OnChange(a.loadLogs)
 		ui.Show(compactWindow(), func() {
