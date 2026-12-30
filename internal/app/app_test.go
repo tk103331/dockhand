@@ -37,11 +37,12 @@ type fakeEngine struct {
 	pruneImages  func(ctx context.Context) (docker.PruneResult, error)
 	removeVolume func(ctx context.Context, name string, force bool) error
 
-	exec   func(ctx context.Context, containerID string, cmd []string, tty bool) (docker.ExecResult, error)
-	stats  func(ctx context.Context, containerID string) (docker.StatsSample, error)
-	events func(ctx context.Context, since string) (docker.EventStream, error)
-	pull   func(ctx context.Context, ref string, progress func(docker.PullProgress)) (docker.PullResult, error)
-	create func(ctx context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error)
+	interactive func(context.Context, string, []string) (docker.ExecSession, error)
+	exec        func(ctx context.Context, containerID string, cmd []string, tty bool) (docker.ExecResult, error)
+	stats       func(ctx context.Context, containerID string) (docker.StatsSample, error)
+	events      func(ctx context.Context, since string) (docker.EventStream, error)
+	pull        func(ctx context.Context, ref string, progress func(docker.PullProgress)) (docker.PullResult, error)
+	create      func(ctx context.Context, spec docker.ContainerSpec) (docker.ContainerCreateResult, error)
 }
 
 func (f *fakeEngine) Host() string { return f.host }
@@ -136,6 +137,13 @@ func (f *fakeEngine) RemoveVolume(ctx context.Context, name string, force bool) 
 	}
 	return nil
 }
+func (f *fakeEngine) ExecInteractive(ctx context.Context, id string, cmd []string) (docker.ExecSession, error) {
+	if f.interactive != nil {
+		return f.interactive(ctx, id, cmd)
+	}
+	return nil, &docker.Error{Kind: docker.KindUnavailable, Message: "No interactive session configured."}
+}
+
 func (f *fakeEngine) Exec(ctx context.Context, containerID string, cmd []string, tty bool) (docker.ExecResult, error) {
 	if f.exec != nil {
 		return f.exec(ctx, containerID, cmd, tty)

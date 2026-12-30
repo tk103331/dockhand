@@ -55,6 +55,7 @@ func TestDetailStatsPollsAndRenders(t *testing.T) {
 		t.Fatalf("Click(web): %v", err)
 	}
 	tt.Frame()
+	click(t, tt, "Stats")
 	p.until(t, "two stats samples", func() bool {
 		return a.detail.InspectState.Get() == LoadLoaded && a.detail.stats.State.Get() == LoadLoaded && len(a.detail.stats.Points.Get()) >= 2
 	})
@@ -72,6 +73,21 @@ func TestDetailStatsPollsAndRenders(t *testing.T) {
 		}
 	}
 
+	poll := a.detail.stats.ctx
+	click(t, tt, "Overview")
+	if poll.Err() == nil || a.detail.stats.cancel != nil || tt.HasText("Memory") {
+		t.Fatal("Stats remained active on Overview")
+	}
+	points := len(a.detail.stats.Points.Get())
+	p.forDuration(20 * time.Millisecond)
+	n := calls.Load()
+	p.forDuration(30 * time.Millisecond)
+	if calls.Load() != n || len(a.detail.stats.Points.Get()) != points {
+		t.Fatal("stats changed while hidden")
+	}
+	a.detail.Tab.Set(tabStats)
+	tt.Frame()
+	p.until(t, "stats resumed with history", func() bool { return len(a.detail.stats.Points.Get()) > points })
 	// Navigating away stops the ticker and its goroutine.
 	click(t, tt, "Images")
 	p.until(t, "images loaded", func() bool { return a.ImageState() == LoadLoaded })
@@ -96,6 +112,7 @@ func TestStatsStaleResultDiscarded(t *testing.T) {
 	if len(sched.jobs) != 1 {
 		t.Fatalf("jobs after open = %d, want 1 (inspect)", len(sched.jobs))
 	}
+	a.detail.Tab.Set(tabStats)
 	a.tickStats() // job 1: older request
 	a.stopStatsPoll()
 	a.tickStats() // job 2: newer request
@@ -137,6 +154,7 @@ func TestStatsTickerStopsOnWindowClose(t *testing.T) {
 		t.Fatalf("Click(web): %v", err)
 	}
 	tt.Frame()
+	click(t, tt, "Stats")
 	p.until(t, "stats loaded", func() bool { return a.detail.stats.State.Get() == LoadLoaded })
 	a.markClosed()
 	p.forDuration(20 * time.Millisecond)
@@ -163,6 +181,7 @@ func TestStatsRequestCanceledWithPoller(t *testing.T) {
 	a.timeout = time.Hour // prove the poller, not the deadline, aborts the request
 	a.page.Set(pageDetail)
 	a.detail = newDetailState()
+	a.detail.Tab.Set(tabStats)
 	a.detail.ID.Set("c1")
 	a.startStatsPoll()
 	defer a.markClosed()
@@ -191,10 +210,12 @@ func TestStatsStaleResultDoesNotClearNewerInFlight(t *testing.T) {
 
 	a.page.Set(pageDetail)
 	a.detail = newDetailState()
+	a.detail.Tab.Set(tabStats)
 	a.detail.ID.Set("cA")
 	a.tickStats() // job 0: seq 1, InFlight=true
 	a.stopStatsPoll()
 	a.detail = newDetailState()
+	a.detail.Tab.Set(tabStats)
 	a.detail.ID.Set("cB") // reuse the sequence space across containers
 	a.tickStats()         // job 1: seq 1 again, InFlight=true
 

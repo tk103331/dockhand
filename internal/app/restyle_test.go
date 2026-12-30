@@ -94,6 +94,8 @@ func TestLogControlKeysAcrossResize(t *testing.T) {
 	a := New(syncOpts(nil))
 	a.page.Set(pageDetail)
 	tt := ui.NewTester(a.view, 1040, 720)
+	tt.Frame()
+	click(t, tt, "Logs")
 	for _, width := range []float32{950, 949, 950} {
 		tt.Resize(width, 720)
 		a.detail.LogsFollow.Set(true)
@@ -106,18 +108,18 @@ func TestLogControlKeysAcrossResize(t *testing.T) {
 	}
 }
 
-func TestCompactLogControlsAndExecFocus(t *testing.T) {
+func TestCompactLogControlsAndShellError(t *testing.T) {
 	a := New(syncOpts(nil))
 	a.page.Set(pageDetail)
 	d := &a.detail
 	d.ID.Set("id")
 	d.Inspect.Set(sampleInspect(true))
 	d.InspectState.Set(LoadLoaded)
+	tt := ui.NewTester(a.view, 760, 520)
+	tt.Frame()
+	click(t, tt, "Logs")
 	d.LogsState.Set(LoadLoaded)
 	d.Logs.Set([]string{"retained line"})
-	d.stats.State.Set(LoadLoaded)
-	d.stats.Points.Set([]float64{10, 110})
-	tt := ui.NewTester(a.view, 760, 520)
 	tt.Frame()
 	click(t, tt, "Stop following")
 	if d.LogsFollow.Get() || !tt.HasText("retained line") {
@@ -132,15 +134,9 @@ func TestCompactLogControlsAndExecFocus(t *testing.T) {
 	if d.LogsSeq <= seq {
 		t.Fatal("compact reload did not request logs")
 	}
-	click(t, tt, "Command")
-	tt.Type("ec")
-	tt.Resize(1040, 720)
-	tt.Frame()
-	tt.Type("ho")
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if d.exec.Cmd.Get() != "echo" || d.exec.Err.Get() != "Docker is not configured: no engine is available." {
-		t.Fatalf("command lost focus or Enter submission: %v", tt.Texts())
+	click(t, tt, "Shell")
+	if !tt.HasText("Docker is not configured: no engine is available.") || !tt.HasText("Retry shell") {
+		t.Fatalf("missing shell error: %v", tt.Texts())
 	}
 }
 

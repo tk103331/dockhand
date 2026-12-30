@@ -106,6 +106,8 @@ func TestSidebarFromDetailStopsLogs(t *testing.T) {
 	tt.Frame()
 	sched.runJob(1)
 	sched.waitFor(t, "inspect", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
+	tt.Frame()
+	click(t, tt, "Logs")
 	sched.runJob(2) // log stream stays open on pr
 	tt.Frame()
 	if a.Page() != pageDetail || !a.detail.LogsStreaming.Get() {

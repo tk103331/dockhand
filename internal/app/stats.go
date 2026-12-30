@@ -54,7 +54,7 @@ func newStatsState() statsState {
 func (a *App) startStatsPoll() {
 	a.stopStatsPoll()
 	d := &a.detail
-	if d.ID.Get() == "" {
+	if d.Tab.Get() != tabStats || d.ID.Get() == "" {
 		return
 	}
 	if a.engine == nil {
@@ -72,6 +72,7 @@ func (a *App) startStatsPoll() {
 	d.stats.cancel = cancel
 	d.stats.State.Set(LoadLoading)
 	d.stats.Err.Set("")
+	a.tickStats()
 	go func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
@@ -81,7 +82,7 @@ func (a *App) startStatsPoll() {
 				return
 			case <-t.C:
 				a.post(func() {
-					if ctx.Err() != nil || a.closed || a.page.Get() != pageDetail || a.detail.ID.Get() != id {
+					if ctx.Err() != nil || a.closed || a.page.Get() != pageDetail || a.detail.Tab.Get() != tabStats || a.detail.ID.Get() != id {
 						return
 					}
 					a.tickStats()
@@ -108,7 +109,7 @@ func (a *App) stopStatsPoll() {
 // the newest request for the container open in the detail view.
 func (a *App) tickStats() {
 	d := &a.detail
-	if d.ID.Get() == "" || a.engine == nil || d.stats.InFlight {
+	if d.Tab.Get() != tabStats || d.ID.Get() == "" || a.engine == nil || d.stats.InFlight {
 		return
 	}
 	d.stats.Seq++
@@ -133,7 +134,7 @@ func (a *App) tickStats() {
 			// Validate the request still belongs to the open container before
 			// clearing InFlight, so a stale result cannot re-enable sampling
 			// for a different container.
-			if gen != a.detailGen || seq != dd.stats.Seq || a.closed || a.page.Get() != pageDetail || dd.ID.Get() != id {
+			if gen != a.detailGen || seq != dd.stats.Seq || a.closed || a.page.Get() != pageDetail || dd.Tab.Get() != tabStats || dd.ID.Get() != id {
 				return
 			}
 			dd.stats.InFlight = false
@@ -163,7 +164,7 @@ func (a *App) statsSection() {
 	hoverX := ui.NewSignal(float32(-1))
 	layout.Panel(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			sectionHeading("Stats", "activity")
+			sectionHeading("Resource usage", "activity")
 			ui.Show(func() bool { return st.State.Get() == LoadLoading }, func() {
 				ui.Spinner().Style(s.Width(12), s.Height(12))
 			})

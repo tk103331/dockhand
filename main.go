@@ -35,7 +35,9 @@ func main() {
 	mygo.App.WhenReady(func() {
 		a.OpenWindow()
 	})
-	if err := mygo.App.Run(); err != nil {
+	err := mygo.App.Run()
+	a.WaitForTerminals()
+	if err != nil {
 		log.Fatal(err)
 	}
 }

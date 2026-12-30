@@ -7,13 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	"dockhand/internal/docker"
 )
 
 // TestLiveAppStatsExecAndEvents drives the native app against the local
-// Docker daemon (DOCKHAND_LIVE=1): the live stats poller and one-shot exec on
+// Docker daemon (DOCKHAND_LIVE=1): the live stats poller and interactive shell on
 // a running mydb-local-* container, then the events view subscription. It is
 // read-only against those containers.
 func TestLiveAppStatsExecAndEvents(t *testing.T) {
@@ -62,9 +63,11 @@ func TestLiveAppStatsExecAndEvents(t *testing.T) {
 		},
 	})
 	a.statsInterval = 250 * time.Millisecond
+	defer a.WaitForTerminals()
+	defer a.markClosed()
 	tt := ui.NewTester(a.view, 1040, 720)
 	tt.Frame()
-	drain := func(what string, cond func() bool) {
+	drain := func(t *testing.T, what string, cond func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for !cond() {
@@ -80,13 +83,14 @@ func TestLiveAppStatsExecAndEvents(t *testing.T) {
 	}
 
 	a.RefreshContainers()
-	drain("containers loaded", func() bool { return a.ContainersState() == LoadLoaded })
+	drain(t, "containers loaded", func() bool { return a.ContainersState() == LoadLoaded })
 	tt.Frame()
 	if err := tt.Click(target); err != nil {
 		t.Fatalf("Click(%s): %v", target, err)
 	}
 	tt.Frame()
-	drain("inspect and two stats samples", func() bool {
+	click(t, tt, "Stats")
+	drain(t, "inspect and two stats samples", func() bool {
 		return a.detail.InspectState.Get() == LoadLoaded && a.detail.stats.State.Get() == LoadLoaded && len(a.detail.stats.Points.Get()) >= 2
 	})
 	tt.Frame()
@@ -102,34 +106,40 @@ func TestLiveAppStatsExecAndEvents(t *testing.T) {
 		}
 	}
 
-	click(t, tt, "Command")
-	tt.Type("echo hi")
-	tt.Frame()
-	click(t, tt, "Run")
-	drain("exec result", func() bool { return a.detail.exec.HasResult.Get() || a.detail.exec.Err.Get() != "" })
-	tt.Frame()
-	if a.detail.exec.Err.Get() != "" {
-		t.Fatalf("exec error: %s", a.detail.exec.Err.Get())
-	}
-	t.Logf("live exec %s echo hi: exit=%d output=%q", target, a.detail.exec.ExitCode.Get(), a.detail.exec.Output.Get())
-	if a.detail.exec.ExitCode.Get() != 0 || strings.TrimSpace(a.detail.exec.Output.Get()) != "hi" {
-		t.Fatalf("exec = %+v, want exit 0 and output hi", a.detail.exec)
-	}
-	if !tt.HasText("Exit code 0") || !tt.HasText("hi") {
-		t.Fatalf("exec output not rendered: %v", tt.Texts())
-	}
+	t.Run("Shell", func(t *testing.T) {
+		if err := terminal.Load(); err != nil {
+			t.Skip(err)
+		}
+		click(t, tt, "Shell")
+		sh := &a.detail.shell
+		drain(t, "shell startup", func() bool { return sh.term.Get() != nil || sh.err.Get() != "" })
+		tt.Frame()
+		if sh.err.Get() != "" {
+			t.Fatal(sh.err.Get())
+		}
+		tt.Type("echo hi")
+		tt.Key(0, ui.KeyEnter)
+		tt.Type("exit")
+		tt.Key(0, ui.KeyEnter)
+		drain(t, "shell exit", func() bool { return sh.exit.Get() != nil || sh.err.Get() != "" })
+		tt.Frame()
+		output := sh.term.Get().Text()
+		if !tt.HasText("Exit code 0") || !strings.Contains(output, "\nhi\n") {
+			t.Fatalf("shell output %q, texts: %v", output, tt.Texts())
+		}
+		t.Logf("live shell %s echo hi: %q", target, output)
+	})
 
 	a.navigate(pageEvents)
-	drain("events subscribed", func() bool { return a.eventsState.Get() == LoadLoaded && a.eventsStreaming.Get() })
+	drain(t, "events subscribed", func() bool { return a.eventsState.Get() == LoadLoaded && a.eventsStreaming.Get() })
 	tt.Frame()
 	if !tt.HasText("Events") || !tt.HasText("Pause") {
 		t.Fatalf("events view not rendered: %v", tt.Texts())
 	}
 	a.navigate(pageImages)
-	drain("images loaded after leaving events", func() bool { return a.ImageState() == LoadLoaded && !a.eventsStreaming.Get() })
+	drain(t, "images loaded after leaving events", func() bool { return a.ImageState() == LoadLoaded && !a.eventsStreaming.Get() })
 	if a.eventsStreaming.Get() || a.eventsCancel != nil {
 		t.Fatal("events stream not canceled on navigate away")
 	}
-	a.markClosed()
 	t.Log("live app stats, exec and events checks passed")
 }

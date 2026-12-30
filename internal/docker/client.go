@@ -110,6 +110,8 @@ type Engine interface {
 	// Exec runs a command in a container and returns its combined output and
 	// exit code. Cancel ctx to abort the command and close the connection.
 	Exec(ctx context.Context, containerID string, cmd []string, tty bool) (ExecResult, error)
+	// ExecInteractive attaches a terminal until Close or context cancellation.
+	ExecInteractive(ctx context.Context, containerID string, cmd []string) (ExecSession, error)
 	// Stats returns one point-in-time resource sample for a container.
 	Stats(ctx context.Context, containerID string) (StatsSample, error)
 	// Events streams daemon events since a timestamp or duration ("" for

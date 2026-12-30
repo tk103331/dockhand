@@ -286,6 +286,10 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.hijackExec(w, false)
 	case route == "/exec/exec1/json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"exec1","Running":false,"ExitCode":7,"Pid":42}`)
+	case route == "/exec/exectty/resize" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusOK)
+	case route == "/exec/execslow/json" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, `{"ID":"execslow","Running":false,"ExitCode":0}`)
 	case route == "/exec/exectty/json" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, `{"ID":"exectty","Running":false,"ExitCode":0,"Pid":43}`)
 	case route == "/exec/execbig/json" && r.Method == http.MethodGet:

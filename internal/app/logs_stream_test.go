@@ -71,6 +71,8 @@ func TestDetailLogsNonTTYStreamCanceledExitsReader(t *testing.T) {
 	tt.Frame()
 	sched.runJob(1)
 	sched.waitFor(t, "inspect", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
+	tt.Frame()
+	click(t, tt, "Logs")
 
 	// Baseline before the log stream's goroutines (log job, scanner, demux)
 	// start, so a leak is observable as a permanent increase.
@@ -166,6 +168,8 @@ func TestLoadLogsCancelMidStreamReturns(t *testing.T) {
 	tt.Frame()
 	sched.runJob(1)
 	sched.waitFor(t, "inspect loaded", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
+	tt.Frame()
+	click(t, tt, "Logs")
 
 	baseline := runtime.NumGoroutine()
 	sched.runJob(2) // the log stream job
