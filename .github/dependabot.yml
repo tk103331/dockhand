@@ -1,0 +1,19 @@
+# Dependabot only watches MyGo. Everything else in go.mod changes when MyGo
+# or an app change needs it, so a weekly MyGo pull request is the only bump
+# worth reviewing on its own; the PR runs CI, including the cross-builds,
+# which is also how a MyGo release that breaks Dockhand or CrychicUI shows up.
+#
+# CrychicUI pins a MyGo version of its own: bumping MyGo first can fail to
+# compile until CrychicUI releases a matching version. When that happens, the
+# MyGo PR's CI fails, and `scripts/upgrade-mygo.sh` names the blocker. See
+# "Upgrading MyGo" in README.md.
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    allow:
+      - dependency-name: "github.com/egoist/mygo"
+    commit-message:
+      prefix: "chore(mygo)"
