@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    Dockhand app icon.
+
+    1024×1024 canvas, macOS icon grid: an 824×824 tile inset 100 px with a
+    184 px corner radius (22.33 % of the tile), transparent outside.
+
+    Mark: a shipping container in three-quarter view, side corrugation and
+    top/bottom rails cut back to the tile gradient, with the status dot from
+    the MyGO app family (mydb) at the lower right.
+  -->
+  <defs>
+    <linearGradient id="brand" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1a8cec"/>
+      <stop offset="1" stop-color="#0c57a9"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="512" cy="210" r="580" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="floor" x1="512" y1="520" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#042e63" stop-opacity="0"/>
+      <stop offset="1" stop-color="#042e63" stop-opacity="0.28"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="184"/>
+    </clipPath>
+  </defs>
+
+  <!-- Tile -->
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#brand)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#sheen)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#floor)"/>
+  </g>
+  <rect x="107" y="107" width="810" height="810" rx="177" fill="none"
+        stroke="#ffffff" stroke-opacity="0.16" stroke-width="4"/>
+
+  <!-- Container. Front face x 170..730, y 396..726; roof recedes 100×70 up
+       and to the right; the door end is the wedge at the right. -->
+  <path d="M170 396 L270 326 L830 326 L730 396 Z" fill="#f2f8ff"/>
+  <path d="M730 396 L830 326 L830 656 L730 726 Z" fill="#e3eefc"/>
+  <path d="M170 396 H730 V726 H170 Z" fill="#ffffff"/>
+  <path d="M170 396 L270 326 L830 326 L830 656 L730 726 L170 726 Z"
+        fill="none" stroke="#ffffff" stroke-width="20" stroke-linejoin="round"/>
+
+  <!-- Container side: top rail, bottom rail, seven corrugation ribs. -->
+  <g fill="url(#brand)">
+    <rect x="186" y="423" width="528" height="10" rx="5"/>
+    <rect x="186" y="689" width="528" height="10" rx="5"/>
+    <rect x="247" y="444" width="14" height="234" rx="7"/>
+    <rect x="309" y="444" width="14" height="234" rx="7"/>
+    <rect x="371" y="444" width="14" height="234" rx="7"/>
+    <rect x="433" y="444" width="14" height="234" rx="7"/>
+    <rect x="495" y="444" width="14" height="234" rx="7"/>
+    <rect x="557" y="444" width="14" height="234" rx="7"/>
+    <rect x="619" y="444" width="14" height="234" rx="7"/>
+  </g>
+
+  <!-- Status dot, matching the MyGO app family. -->
+  <circle cx="795" cy="701" r="100" fill="#08306b" fill-opacity="0.8"/>
+  <circle cx="795" cy="701" r="72" fill="#32d583"/>
+</svg>
