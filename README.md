@@ -1,104 +1,237 @@
-# Dockhand
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/logo-light.png">
+    <img src="docs/branding/logo.png" alt="Dockhand" width="480">
+  </picture>
+</p>
 
-A Docker desktop client built with [MyGo](https://github.com/egoist/mygo)'s
-native UI — inspired by Docker Desktop and OrbStack. MyGo draws the interface
-on the GPU without cgo or a WebView. The terminal plugin loads libghostty-vt,
-which MyGo bundles in development and release builds.
+<h1 align="center">Dockhand</h1>
 
-> **Status: 0.1.0.** Native views for containers, images, volumes and
-> networks, a tabbed container detail view with an interactive shell, and a
-> status bar with the daemon connection state and Docker version.
+<p align="center">
+  English | <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <strong>A native desktop client for Docker.</strong><br>
+  Containers, images, volumes, networks, events, live stats and a real terminal —<br>
+  in one pure-Go window with no WebView and no cgo.
+</p>
+
+<p align="center">
+  <a href="https://github.com/tk103331/dockhand/releases"><img src="https://img.shields.io/github/v/release/tk103331/dockhand?sort=semver" alt="Latest release"></a>
+  <a href="https://github.com/tk103331/dockhand/actions/workflows/ci.yml"><img src="https://github.com/tk103331/dockhand/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.27.3-00ADD8?logo=go&logoColor=white" alt="Go 1.27.3">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="macOS, Windows and Linux">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/UI-MyGo%20native-5B8DEF" alt="Built with MyGo">
+</p>
+
+Dockhand talks to the Docker Engine API directly and draws its whole interface
+on the GPU with [MyGo](https://github.com/egoist/mygo)'s native `ui` package and
+[CrychicUI](https://github.com/ELY-Open-Source/CrychicUI) widgets. It is one Go
+binary — no webview, no Electron, no `docker` CLI.
+
+> **Status: 0.1.0.** The app covers the day-to-day loop: containers, images,
+> volumes, networks, live events, and a tabbed container detail view with logs,
+> stats and an interactive shell. Compose stacks and image builds are not part
+> of this release.
+
+## Screenshots
+
+The container list, with search, per-row actions and the Run container button:
+
+<p align="center">
+  <img src="docs/screenshots/containers.png" width="860" alt="Containers list">
+</p>
+
+Live stats and a real interactive terminal, on the container detail page:
+
+| Stats | Shell |
+| --- | --- |
+| <img src="docs/screenshots/detail-stats.png" width="420" alt="Live container stats and CPU history"> | <img src="docs/screenshots/detail-shell.png" width="420" alt="Interactive shell in the container"> |
+
+<details>
+<summary>More screenshots</summary>
+
+| Overview | Logs |
+| --- | --- |
+| <img src="docs/screenshots/detail-overview.png" width="400" alt="Container overview"> | <img src="docs/screenshots/detail-logs.png" width="400" alt="Container logs"> |
+
+| Events | Images |
+| --- | --- |
+| <img src="docs/screenshots/events.png" width="400" alt="Live Docker events"> | <img src="docs/screenshots/images.png" width="400" alt="Images list"> |
+
+| Run container |
+| --- |
+| <img src="docs/screenshots/run-container.png" width="400" alt="Run container dialog"> |
+
+</details>
 
 ## Features
 
-- **Containers** — table with name, image, state, status and ports; filter
-  box; Start / Stop / Restart / Remove (with confirmation); Refresh.
-- **Container detail** — Overview shows the ID, image, creation time, state,
-  ports, environment size and mounts. Logs supports tail selection (100–2000),
-  pause, follow, reload and retry, keeping up to 5000 lines. Stats shows live
-  resource usage and CPU history. Streaming and polling stop on tab change.
-- **Shell** — opens an interactive Docker TTY with `/bin/sh`. If the shell
-  cannot be started—the daemon reports it missing, or the exec fails at once
-  because `/bin/sh` is not in the image (the runtime's error appears in the
-  TTY and the exec exits 126/127)—Dockhand retries once with `sh`, which
-  searches `PATH`. Type `exit` to end the session and see its exit code.
-  Switching away closes the shell. If Ctrl-D fails, Dockhand uses Linux `/proc`,
-  `sh`, `tr` and `grep` to stop processes with the session's unique marker.
-- **Images** — repository, tag, ID, size, created; filter box; Remove with
-  confirmation; Prune dangling images.
-- **Volumes** — name, driver, size when the daemon reports usage data,
-  created; filter box; Remove with confirmation.
-- **Networks** — name, driver, scope, ID, created.
-- **Navigation** — sidebar between the four lists, Back from the detail view.
+- **Containers** — a table of name, image, state, status and ports; a filter
+  that matches any of those fields (and the ID); Start, Stop, Restart and
+  Remove with a confirmation dialog; Refresh. Clicking a name opens the
+  container's detail page.
+- **Container detail** — four tabs that each start their work when opened and
+  stop it when you leave:
+  - **Overview** — the inspect summary: ID, image, created time, state,
+    ports, environment count and mounts.
+  - **Logs** — the last 100, 200, 500, 1000 or 2000 lines (200 by default),
+    with Follow / Stop following, Reload and Retry. Up to 5000 lines stay in
+    memory while the stream runs.
+  - **Stats** — CPU %, memory usage against the limit, network rx/tx, PIDs
+    and block I/O, sampled every 2 seconds, plus a rolling CPU history chart
+    (last 60 samples) with hover.
+  - **Shell** — a real interactive terminal as a Docker exec TTY, rendered
+    by MyGo's terminal plugin (libghostty-vt). It starts `/bin/sh` and falls
+    back to `sh` once when the image has no `/bin/sh`. Leaving the tab closes
+    the session; any process left behind is cleaned up by its unique session
+    marker.
+- **Events** — the daemon's live event stream with Pause, Resume and Clear;
+  the last 500 events stay in memory, and stream errors show inline.
+- **Images** — repository, tag, ID, size and creation time; filter; Pull by
+  reference with a progress bar and per-layer status; Remove with
+  confirmation; Prune dangling images, reporting what was reclaimed.
+- **Volumes** — name, driver, size when the daemon reports usage, and created
+  time; filter; Remove with confirmation.
+- **Networks** — name, driver, scope, ID and created time.
+- **Run container** — a form for image, name, command, environment
+  (`KEY=value` per line), port mappings (`host:container[/proto]`, host port
+  optional) and auto-start. On success the list refreshes and the new
+  container's detail page opens.
+- **Auto-refresh** — a status bar toggle that reloads the Containers and
+  Images lists every 5 seconds, pausing while a dialog is open.
 - **Status bar** — daemon connection state (Connected / Connecting… / Daemon
-  unreachable), Docker server version and API version, daemon endpoint and
-  app version.
+  unreachable), Docker server version, API version, daemon endpoint and app
+  version.
+- **In-app updates** — "Check for Updates…" in the app menu installs signed
+  releases in place (see [Releasing](#releasing)).
 - **Error handling** — an unreachable daemon shows the resolved socket path
   and a Retry button; every action reports its outcome in a dismissible
   banner.
 
-## Requirements
+## Install
 
-- Go 1.27.3 or newer
-- A Docker Engine API daemon: [OrbStack](https://orbstack.dev), Docker
-  Desktop, or Docker Engine on Linux
+Download a package from the [Releases](https://github.com/tk103331/dockhand/releases)
+page:
 
-Dockhand picks the daemon endpoint in this order:
+| Platform | Packages |
+| --- | --- |
+| macOS (Apple silicon, Intel) | `.dmg` disk images |
+| Windows (x64, arm64) | `-setup-` installers |
+| Linux (amd64, arm64) | `.tar.gz` archives, `.deb`, `.rpm`, `PKGBUILD` |
 
-1. `DOCKER_HOST` when set (`unix:///path/to/docker.sock`, `tcp://host:2375`,
-   or a bare socket path)
-2. `~/.orbstack/run/docker.sock` when that socket exists
-3. `/var/run/docker.sock`
+Tags with a dash, such as `v0.2.0-beta.1`, are published as prereleases and
+are skipped by in-app updates.
+
+Dockhand needs a running Docker Engine API daemon — [OrbStack](https://orbstack.dev),
+Docker Desktop, or Docker Engine on Linux. It finds the daemon in this order:
+
+1. `DOCKER_HOST`, when set: `unix:///path/to/docker.sock`, `tcp://host:2375`,
+   or a bare socket path
+2. `~/.orbstack/run/docker.sock`, when that socket exists (macOS and Linux)
+3. `/var/run/docker.sock`, or the `npipe://./pipe/docker_engine` named pipe
+   on Windows
 
 If the daemon is not running, the window opens anyway and shows a retryable
 message instead of failing.
+
+Builds are signed ad hoc on macOS and not at all on Windows, so Gatekeeper or
+SmartScreen may ask you to allow the app on another machine.
+
+## Build from source
+
+You need Go 1.27.3 or newer and a Docker daemon. MyGo is a `tool` dependency
+in `go.mod`, so `go tool mygo` works without a separate install:
+
+```sh
+git clone https://github.com/tk103331/dockhand.git
+cd dockhand
+go tool mygo dev                 # run with live reload
+go tool mygo build               # package the app into build/
+```
+
+`go tool mygo build` produces a native app bundle for the current platform;
+pass `-platform` to cross-build (the release workflow builds
+`darwin/arm64,darwin/amd64`, `windows/amd64,windows/arm64` and
+`linux/amd64,linux/arm64`).
 
 ## Development
 
 ```sh
 go tool mygo dev                 # run the app with live reload
-go tool mygo build               # package the app into build/
+go tool mygo vet .               # go vet plus native UI lifetime checks
 go test ./...                    # unit tests; no Docker daemon needed
-CGO_ENABLED=0 go test -count=1 ./...
-go tool mygo vet .               # go vet + native UI lifetime checks
-./scripts/check-version.sh       # version consistency across mygo.json, main.go, CHANGELOG.md
+CGO_ENABLED=0 GOOS=linux go build ./...   # the cross-builds CI runs
+gofmt -l .                       # must print nothing
+./scripts/check-version.sh       # version agrees across mygo.json, main.go, CHANGELOG.md
 ```
+
+The tests run every view against an in-process fake daemon and cover socket
+resolution, error classification, API version negotiation, log streaming and
+the interactive session, so the suite works without Docker installed.
+
+Project layout:
+
+```
+.
+├── main.go                  entry point: icon, menu, updater plugin, engine → app
+├── mygo.json                app identity, version, update feed and public key
+├── internal/
+│   ├── app/                 native UI: views, detail tabs, dialogs, streaming
+│   └── docker/              Engine interface and the moby client wrapper
+├── resources/icon.png       app icon
+├── docs/
+│   ├── branding/            logo, mark and icon sources (render.sh regenerates PNGs)
+│   └── screenshots/         the images in this README
+├── scripts/                 version check and MyGo upgrade
+└── .github/workflows/       CI (ci.yml) and tagged releases (release.yml)
+```
+
+`internal/app` holds the window and sidebar (`view.go`), the lists
+(`containers.go`, `images.go`, `volumes.go`, `networks.go`, `events.go`), the
+detail page and its tabs (`container_detail.go`, `logs.go`, `stats.go`,
+`terminal.go`), the Run container form (`create.go`), pull progress
+(`pull.go`), auto-refresh (`autorefresh.go`) and the confirmation dialogs
+(`dialogs.go`). `internal/docker` resolves the daemon endpoint, negotiates the
+API version, and returns typed user-presentable errors (`*docker.Error` with a
+`Kind`) instead of panicking.
 
 ## Releasing
 
-GitHub Actions builds and publishes a release from a tag, with signed
-updates so installed apps update themselves:
+GitHub Actions builds and publishes a release from a tag, with signed updates
+so installed apps update themselves:
 
-1. Bump the version in `mygo.json`, in `var version` in `main.go` and in a
-   new `## <version>` section of `CHANGELOG.md`, then check that they agree:
+1. Bump the version in `mygo.json`, in `var version` in `main.go` and in a new
+   `## <version>` section of `CHANGELOG.md`, then check that they agree:
 
    ```sh
    ./scripts/check-version.sh
    ```
 
-2. Commit, tag the commit with `v` plus that version, and push the tag.
+2. Commit, tag the commit with `v` plus that version, and push the tag:
 
    ```sh
    git tag v0.1.0
    git push origin v0.1.0
    ```
 
-The tag must match `mygo.json`; the workflow stops before building
-anything otherwise. `.github/workflows/release.yml` then:
+The tag must match `mygo.json`; the workflow stops before building anything
+otherwise. `.github/workflows/release.yml` then:
 
-- creates a draft release titled `Dockhand v0.1.0`, with notes generated
-  from the merged pull requests (the update window shows the version's
+- creates a draft release titled `Dockhand v0.1.0`, with notes generated from
+  the merged pull requests (the update window shows the version's
   `CHANGELOG.md` section instead);
 - builds macOS disk images (arm64 and amd64) on `macos-15-intel`, Windows
   `-setup-` installers with NSIS on Ubuntu, and Linux `.tar.gz` archives,
   `.deb`, `.rpm` and `PKGBUILD` files on Ubuntu;
 - uploads the installers and, when `MYGO_UPDATER_PRIVATE_KEY` is set, the
-  signed full and delta updates and `update-<platform>.json` manifests
-  that `github.com/egoist/mygo/plugins/updater` reads from the latest
-  release of `tk103331/dockhand` (the menu's "Check for Updates…");
-- publishes the draft once every platform succeeded. A tag with a dash,
-  such as `v0.2.0-beta.1`, is published as a prerelease, so installed apps
-  skip it.
+  signed full and delta updates and `update-<platform>.json` manifests that
+  `github.com/egoist/mygo/plugins/updater` reads from the latest release of
+  `tk103331/dockhand` (the menu's "Check for Updates…");
+- publishes the draft once every platform succeeded. A tag with a dash, such
+  as `v0.2.0-beta.1`, is published as a prerelease, so installed apps skip it.
 
 ### Update signing key
 
@@ -111,19 +244,18 @@ secrets once, from the file outside the repo:
 gh secret set MYGO_UPDATER_PRIVATE_KEY < ~/.config/dockhand/mygo-update.key
 ```
 
-Installed apps accept only updates signed with that key, so losing it
-strands them and anyone who has it can ship code to users. Keep it in a
-password manager too. The workflow runs without it and publishes the
-installers alone, but then the app's update checks fail and no update can
-be installed.
+Installed apps accept only updates signed with that key, so losing it strands
+them, and anyone who has it can ship code to users. Keep it in a password
+manager too. The workflow runs without it and publishes the installers alone,
+but then the app's update checks fail and no update can be installed.
 
 ### Signing
 
 Release builds are signed ad hoc on macOS and not at all on Windows:
 Gatekeeper blocks the app on other Macs until the user allows it, and
-SmartScreen warns on Windows. Shipping to other people needs a Developer
-ID certificate with notarization for macOS and a code-signing certificate
-for Windows; MyGo's GitHub Actions documentation lists the runner steps and
+SmartScreen warns on Windows. Shipping to other people needs a Developer ID
+certificate with notarization for macOS and a code-signing certificate for
+Windows; MyGo's GitHub Actions documentation lists the runner steps and
 secrets for both.
 
 ## Upgrading MyGo
@@ -136,45 +268,40 @@ scripts/upgrade-mygo.sh latest          # newest tagged version
 scripts/upgrade-mygo.sh v1.0.0-beta.19  # a specific version
 ```
 
-The script refuses to run on a dirty tree, bumps the module with `go get`
-and `go mod tidy`, then runs the checks CI runs: `go tool mygo migrate-ui .`
+The script refuses to run on a dirty tree, bumps the module with `go get` and
+`go mod tidy`, then runs the checks CI runs: `go tool mygo migrate-ui .`
 (preview only), `go tool mygo vet .`, gofmt, `./scripts/check-version.sh`,
 `go test ./...` and the Linux and Windows cross-builds. It prints the MyGo
 version before and after, stops at the first failure, rolls `go.mod` and
 `go.sum` back so the tree is unchanged, and never commits.
 
-CrychicUI, the widget library, pins a MyGo version of its own. With a newer
-MyGo it may not compile (in 1.0, `ui.NumberInput` started returning
-`*ui.NumberInputElement` instead of `ui.Element`), and the script names
-that module as the blocker: upgrade CrychicUI to a version that supports the
-new MyGo, or keep both pinned. Read the MyGo release notes for the versions
-a bump skips, and when `migrate-ui` lists files, apply the migrations
+CrychicUI, the widget library, pins a MyGo version of its own — version 1.1.1
+pins MyGo v1.0.0-beta.15, the version Dockhand uses. With a newer MyGo,
+CrychicUI may not compile (in 1.0, `ui.NumberInput` started returning
+`*ui.NumberInputElement` instead of `ui.Element`), and the script names that
+module as the blocker: upgrade CrychicUI to a version that supports the new
+MyGo, or keep both pinned. Read the MyGo release notes for the versions a bump
+skips, and when `migrate-ui` lists files, apply the migrations
 (`go tool mygo migrate-ui -write .`) and review the diff; `TODO(mygo 1.0)`
 comments mark what stays to do by hand.
 
 `.github/dependabot.yml` opens the same bump as a weekly pull request, for
-`github.com/egoist/mygo` only. Its CI run shows whether the bump works,
-with the same CrychicUI limit.
-
-## Layout
-
-- `main.go` — entry point: embeds the icon, resolves the daemon endpoint,
-  wires `internal/app` into `mygo.App`
-- `internal/docker` — `Engine` interface and the moby/moby client wrapper:
-  socket resolution, API version negotiation, typed user-presentable errors
-  (`*docker.Error` with a `Kind`), and the operations the UI needs (ping,
-  containers, TTY-aware logs, stats, interactive exec, images including remove and
-  prune, volumes including remove, networks, system info)
-- `internal/app` — native UI: injected engine, per-view load state,
-  asynchronous fetches published to the UI thread via `Window.Update`,
-  sidebar and status bar (`view.go`), the four list views
-  (`containers.go`, `images.go`, `volumes.go`, `networks.go`), the container
-  detail view (`container_detail.go`, `logs.go`, `stats.go`, `terminal.go`)
-  and confirmation dialogs (`dialogs.go`)
-- `scripts/check-version.sh`, `.github/workflows/ci.yml` — version check and CI
-- `scripts/upgrade-mygo.sh`, `.github/workflows/release.yml`,
-  `.github/dependabot.yml` — MyGo upgrades and tagged releases
+`github.com/egoist/mygo` only. Its CI run shows whether the bump works, with
+the same CrychicUI limit.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © 2026 Dockhand contributors
+
+## Acknowledgements
+
+- [MyGo](https://github.com/egoist/mygo) — the native GPU UI toolkit, plus the
+  terminal (libghostty-vt) and updater plugins Dockhand is built on.
+- [CrychicUI](https://github.com/ELY-Open-Source/CrychicUI) — the widget
+  library, including the Lucide icon set used throughout the app.
+- [Ghostty](https://ghostty.org) — libghostty-vt parses and renders terminal
+  output.
+- [moby/moby](https://github.com/moby/moby) — Docker Engine API types and
+  client (API v1.57.1).
+- [OrbStack](https://orbstack.dev) and Docker Desktop — the local daemons
+  Dockhand talks to.
