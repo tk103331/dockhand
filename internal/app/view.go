@@ -11,13 +11,14 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/input"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
 )
 
 // view builds the window: a sidebar, the active page and the status bar,
-// with the confirmation and Run-container dialogs on top.
+// with the confirmation and modal dialogs on top.
 func (a *App) view() {
 	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background))
 	root.Children(func() {
@@ -32,6 +33,63 @@ func (a *App) view() {
 	})
 	a.confirmDialog()
 	a.createDialog()
+	a.renameDialog()
+	a.commitDialog()
+	a.updateDialog()
+	a.volumeCreateDialog()
+	a.networkCreateDialog()
+	a.imageTagDialog()
+	a.endpointDialog()
+
+	// Global keyboard shortcuts: Cmd/Ctrl+R refreshes the active view;
+	// Escape returns from detail views when no modal is open.
+	ui.Shortcut(ui.Cmd, ui.KeyR, a.refreshActiveView)
+	ui.Shortcut(0, ui.KeyEscape, a.escapeBack)
+}
+
+func (a *App) hasOpenDialog() bool {
+	return a.confirm.Get() != nil ||
+		a.create.Open.Get() ||
+		a.rename.Open.Get() ||
+		a.commit.Open.Get() ||
+		a.update.Open.Get() ||
+		a.volCreate.Open.Get() ||
+		a.netCreate.Open.Get() ||
+		a.imgTag.Open.Get() ||
+		a.endpointDlg.Open.Get()
+}
+
+func (a *App) refreshActiveView() {
+	if a.hasOpenDialog() {
+		return
+	}
+	a.RefreshStatus()
+	switch a.page.Get() {
+	case pageDetail:
+		a.refreshDetail()
+	case pageImageDetail:
+		a.refreshImageDetail()
+	case pageNetworkDetail:
+		a.refreshNetworkDetail()
+	default:
+		a.refreshPage(a.page.Get())
+	}
+}
+
+func (a *App) escapeBack() {
+	if a.hasOpenDialog() {
+		return
+	}
+	switch a.page.Get() {
+	case pageDetail:
+		a.backToContainers()
+	case pageImageDetail:
+		a.backToImages()
+	case pageVolumeDetail:
+		a.backToVolumes()
+	case pageNetworkDetail:
+		a.backToNetworks()
+	}
 }
 
 // mainPane draws the active page below the sidebar. DynamicOn keeps the
@@ -42,16 +100,26 @@ func (a *App) mainPane() {
 		a.noticeView()
 		ui.DynamicOn(a.page.Get, func(p Page) {
 			switch p {
+			case pageCompose:
+				a.composeView()
 			case pageDetail:
 				a.detailView()
 			case pageImages:
 				a.imagesView()
+			case pageImageDetail:
+				a.imageDetailView()
 			case pageVolumes:
 				a.volumesView()
+			case pageVolumeDetail:
+				a.volumeDetailView()
 			case pageNetworks:
 				a.networksView()
+			case pageNetworkDetail:
+				a.networkDetailView()
 			case pageEvents:
 				a.eventsView()
+			case pageStorage:
+				a.storageView()
 			default:
 				a.containersView()
 			}
@@ -59,41 +127,85 @@ func (a *App) mainPane() {
 	})
 }
 
+// cycleTheme cycles System → Light → Dark appearance, inspired by Kiri's
+// sidebar theme toggle.
+func (a *App) cycleTheme() {
+	next := mygo.ThemeLight
+	switch a.themeSource.Get() {
+	case mygo.ThemeSystem:
+		next = mygo.ThemeLight
+	case mygo.ThemeLight:
+		next = mygo.ThemeDark
+	default:
+		next = mygo.ThemeSystem
+	}
+	a.themeSource.Set(next)
+	if a.win != nil {
+		mygo.Theme.SetSource(next)
+	}
+	a.persistSettings()
+}
+
+func themeGlyphAndLabel(src mygo.ThemeSource) (glyph, tip string) {
+	switch src {
+	case mygo.ThemeLight:
+		return "sun", "Theme: Light (click for Dark)"
+	case mygo.ThemeDark:
+		return "moon", "Theme: Dark (click for System)"
+	default:
+		return "monitor", "Theme: System (click for Light)"
+	}
+}
+
 // SidebarItem accepts live count badges and Sidebar reports selection
 // changes so navigate can clean up streams when switching pages.
 func (a *App) sidebar() {
 	side := ui.Column().Style(style.Width(180), style.NoShrink(true), style.Height(style.Fill), style.Padding(10, 8), style.Gap(8), style.Background(style.Palette.Surface))
 	side.Children(func() {
-		ui.Row().Style(style.Padding(2, 8, 2, 8), style.Align(style.Center), style.Gap(7)).Children(func() {
+		ui.Row().Style(style.Padding(2, 8, 2, 8), style.Align(style.Center), style.Gap(4)).Children(func() {
 			ui.Icon(icon.Must("anchor")).Style(style.Size(20, 20), style.TextColor(style.Palette.Accent))
 			typography.Heading("Dockhand", 4).Style(style.SingleLine(true))
 			ui.Spacer()
-			if a.version != "" {
-				typography.Caption("v" + a.version).Style(style.SingleLine(true))
-			}
-		})
-		// The detail page keeps its own selection value ("detail"), which no
-		// sidebar item matches, so clicking "Containers" to go back fires
-		// OnChange (a click on an already-selected item is otherwise a no-op).
-		sb := ui.Sidebar(a.sidebarSel, func() {
-			ui.SidebarSection("Docker", nil, func() {
-				ui.SidebarItem(string(pageContainers), icon.Must("box"), "Containers").Children(func() {
-					a.sidebarCount(a.containersState, func() int { return len(a.containers.Get()) })
-				})
-				ui.SidebarItem(string(pageImages), icon.Must("layers"), "Images").Children(func() {
-					a.sidebarCount(a.imagesState, func() int { return len(imageRowsOf(a.images.Get())) })
-				})
-				ui.SidebarItem(string(pageVolumes), icon.Must("database"), "Volumes").Children(func() {
-					a.sidebarCount(a.volumesState, func() int { return len(a.volumes.Get()) })
-				})
-				ui.SidebarItem(string(pageNetworks), icon.Must("network"), "Networks").Children(func() {
-					a.sidebarCount(a.networksState, func() int { return len(a.networks.Get()) })
-				})
-				ui.SidebarItem(string(pageEvents), icon.Must("activity"), "Events")
+			ui.Dynamic(func() {
+				langTip := "Switch language to 简体中文"
+				if a.lang.Get() == langZH {
+					langTip = "Switch language to English"
+				}
+				button.IconButton("Toggle language", "languages", a.toggleLang).Key("lang-toggle").Style(style.Size(24), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(langTip)
 			})
-		}).Style(style.Grow(1)).Label("Views")
-		sb.OnChange(func() {
-			a.navigate(Page(a.sidebarSel.Get()))
+			ui.Dynamic(func() {
+				glyph, tip := themeGlyphAndLabel(a.themeSource.Get())
+				button.IconButton("Toggle theme", glyph, a.cycleTheme).Key("theme-toggle").Style(style.Size(24), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(tip)
+			})
+		})
+		// The detail pages keep their own selection values ("detail", etc.), which
+		// no sidebar item matches, so clicking "Containers" to go back fires
+		// OnChange (a click on an already-selected item is otherwise a no-op).
+		ui.DynamicOn(a.lang.Get, func(lang string) {
+			sb := ui.Sidebar(a.sidebarSel, func() {
+				ui.SidebarSection("Docker", nil, func() {
+					ui.SidebarItem(string(pageContainers), icon.Must("box"), tr(lang, "Containers")).Children(func() {
+						a.sidebarCount(a.containersState, func() int { return len(a.containers.Get()) })
+					})
+					ui.SidebarItem(string(pageCompose), icon.Must("boxes"), tr(lang, "Compose")).Children(func() {
+						a.sidebarCount(a.containersState, func() int { return len(composeProjectsOf(a.containers.Get())) })
+					})
+					ui.SidebarItem(string(pageImages), icon.Must("layers"), tr(lang, "Images")).Children(func() {
+						a.sidebarCount(a.imagesState, func() int { return len(imageRowsOf(a.images.Get())) })
+					})
+					ui.SidebarItem(string(pageVolumes), icon.Must("database"), tr(lang, "Volumes")).Children(func() {
+						a.sidebarCount(a.volumesState, func() int { return len(a.volumes.Get()) })
+					})
+					ui.SidebarItem(string(pageNetworks), icon.Must("network"), tr(lang, "Networks")).Children(func() {
+						a.sidebarCount(a.networksState, func() int { return len(a.networks.Get()) })
+					})
+					ui.SidebarItem(string(pageEvents), icon.Must("activity"), tr(lang, "Events"))
+					ui.SidebarItem(string(pageStorage), icon.Must("hard-drive"), tr(lang, "Storage"))
+				})
+			}).Style(style.Grow(1)).Label("Views")
+			sb.OnChange(func() {
+				a.navigate(Page(a.sidebarSel.Get()))
+			})
 		})
 	})
 }
@@ -120,11 +232,12 @@ func (a *App) statusBar() {
 	bar := ui.Row().Style(style.Height(36), style.NoShrink(true), style.Padding(0, 10), style.Gap(8), style.Align(style.Center), style.Background(style.Palette.Surface), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0))
 	bar.Children(func() {
 		ui.Dynamic(func() {
+			lang := a.lang.Get()
 			switch a.daemonState.Get() {
 			case DaemonUnreachable:
-				display.Badge("Daemon unreachable", display.BadgeOptions{Variant: display.BadgeDanger}).Style(style.AlignSelf(style.Center))
+				display.Badge(tr(lang, "Daemon unreachable"), display.BadgeOptions{Variant: display.BadgeDanger}).Style(style.AlignSelf(style.Center))
 			case DaemonConnected:
-				display.StatusBadge("Connected", true).Style(style.AlignSelf(style.Center))
+				display.StatusBadge(tr(lang, "Connected"), true).Style(style.AlignSelf(style.Center))
 				meta := "Docker"
 				if a.daemonVersion.Get() != "" {
 					meta = "Docker " + a.daemonVersion.Get()
@@ -134,14 +247,15 @@ func (a *App) statusBar() {
 				}
 				typography.Caption(meta).Style(style.SingleLine(true), style.NoShrink(true))
 			default:
-				display.StatusBadge("Connecting…", false).Style(style.AlignSelf(style.Center))
+				display.StatusBadge(tr(lang, "Connecting…"), false).Style(style.AlignSelf(style.Center))
 			}
 			if host := a.Host(); host != "" {
 				ui.Text("Docker daemon: "+host).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(host)
 			}
 		})
+		button.IconButton("Switch daemon", "arrow-left-right", a.openEndpointSwitcher).Key("switch-daemon").Style(style.Size(22), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip("Switch Docker daemon or context")
 		ui.Spacer()
-		choice.Toggle("Auto-refresh", a.autoRefresh).Key("auto-refresh").Style(style.NoShrink(true))
+		choice.Toggle("Auto-refresh", a.autoRefresh).Key("auto-refresh").OnChange(a.persistSettings).Style(style.NoShrink(true))
 		typography.Caption("Dockhand v" + a.version).Style(style.SingleLine(true))
 	})
 }

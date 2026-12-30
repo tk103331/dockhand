@@ -11,6 +11,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/api/types/volume"
 	"github.com/moby/moby/client"
@@ -89,17 +90,69 @@ type Engine interface {
 	Restart(ctx context.Context, id string, timeout *int) error
 	// Remove deletes a container.
 	Remove(ctx context.Context, id string, opts RemoveOptions) error
+	// Pause pauses a running container.
+	Pause(ctx context.Context, id string) error
+	// Unpause resumes a paused container.
+	Unpause(ctx context.Context, id string) error
+	// Rename changes a container's name.
+	Rename(ctx context.Context, id, newName string) error
+	// PruneContainers deletes stopped containers.
+	PruneContainers(ctx context.Context) (PruneResult, error)
+	// CopyFromContainer fetches a tar archive stream of path inside a container.
+	CopyFromContainer(ctx context.Context, id, path string) (io.ReadCloser, error)
+	// CopyToContainer extracts a tar archive stream into dstDir inside a container.
+	CopyToContainer(ctx context.Context, id, dstDir string, content io.Reader) error
+	// ContainerTop lists processes running inside a container.
+	ContainerTop(ctx context.Context, id string) (ContainerTopResult, error)
+	// ContainerDiff lists filesystem changes in a container's writable layer.
+	ContainerDiff(ctx context.Context, id string) ([]container.FilesystemChange, error)
+	// ContainerCommit creates a new image from a container's current state.
+	ContainerCommit(ctx context.Context, id, ref, comment string) (string, error)
+	// ContainerUpdate updates resource limits and restart policy of a container in place.
+	ContainerUpdate(ctx context.Context, id string, spec ContainerUpdateSpec) error
 	// Logs opens the container's log stream. The caller reads and closes it;
 	// the stream is multiplexed (stdcopy) unless the container has a TTY.
 	Logs(ctx context.Context, id string, opts LogOptions) (io.ReadCloser, error)
 	// ListImages lists images, including intermediate ones when all is true.
 	ListImages(ctx context.Context, all bool) ([]image.Summary, error)
+	// ImageInspect returns detailed metadata for one image.
+	ImageInspect(ctx context.Context, id string) (image.InspectResponse, error)
+	// ImageHistory returns layer history for one image.
+	ImageHistory(ctx context.Context, id string) ([]image.HistoryResponseItem, error)
+	// ImageSearch searches Docker Hub / registry for images matching term.
+	ImageSearch(ctx context.Context, term string, limit int) ([]registry.SearchResult, error)
+	// ImageTag creates a new tag target pointing to source image.
+	ImageTag(ctx context.Context, source, target string) error
+	// ImageSave exports one or more images as a tar archive stream.
+	ImageSave(ctx context.Context, refs []string) (io.ReadCloser, error)
+	// ImageLoad imports images from a tar archive stream.
+	ImageLoad(ctx context.Context, input io.Reader) (string, error)
 	// ListVolumes lists volumes.
 	ListVolumes(ctx context.Context) ([]volume.Volume, error)
+	// CreateVolume creates a named volume.
+	CreateVolume(ctx context.Context, name, driver string) (volume.Volume, error)
+	// PruneVolumes deletes unused volumes.
+	PruneVolumes(ctx context.Context) (PruneResult, error)
 	// ListNetworks lists networks.
 	ListNetworks(ctx context.Context) ([]network.Summary, error)
+	// InspectNetwork returns full details of one network.
+	InspectNetwork(ctx context.Context, id string) (network.Inspect, error)
+	// CreateNetwork creates a network and returns its ID.
+	CreateNetwork(ctx context.Context, spec NetworkCreateSpec) (string, error)
+	// RemoveNetwork deletes a network by ID or name.
+	RemoveNetwork(ctx context.Context, id string) error
+	// PruneNetworks deletes unused networks.
+	PruneNetworks(ctx context.Context) (PruneResult, error)
+	// NetworkConnect attaches containerID to networkID.
+	NetworkConnect(ctx context.Context, networkID, containerID string) error
+	// NetworkDisconnect detaches containerID from networkID.
+	NetworkDisconnect(ctx context.Context, networkID, containerID string, force bool) error
 	// Info returns system-wide information about the daemon.
 	Info(ctx context.Context) (system.Info, error)
+	// DiskUsage returns disk usage broken down by resource type.
+	DiskUsage(ctx context.Context) (DiskUsageSummary, error)
+	// PruneBuildCache deletes unused build cache entries.
+	PruneBuildCache(ctx context.Context) (PruneResult, error)
 	// RemoveImage deletes an image by ID or reference.
 	RemoveImage(ctx context.Context, id string, opts ImageRemoveOptions) error
 	// PruneImages removes dangling (untagged) images.

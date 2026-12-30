@@ -4,6 +4,56 @@ All notable changes to Dockhand are documented in this file. The section of
 the current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.2.0
+
+### Highlights
+
+- **Compose projects view**: automatically groups containers by
+  `com.docker.compose.project` labels into collapsible stacks with working
+  directory metadata, running/total badges, and project-wide Start, Stop,
+  Restart and Remove actions.
+- **Multi-daemon & context switcher**: auto-detects Kiri sockets
+  (`~/.kiri/run/docker.sock` and `/run/kiri/docker.sock`), OrbStack, Docker
+  Desktop, Colima, Rancher Desktop, `DOCKER_HOST`, and Docker CLI contexts
+  (`~/.docker/contexts/meta`), with hot switching from the status bar without
+  restarting.
+- **Menu bar / system tray**: native tray icon showing connection state,
+  running container count, quick Start/Stop controls, Show Window and Refresh.
+- **Container detail upgrades**:
+  - **Overview**: Copy ID, clickable published TCP port URLs (open in browser),
+    full Environment variables, attached Networks (IP/Gateway/MAC), Labels,
+    and a Raw JSON toggle.
+  - **Logs**: real-time substring search, level filter (`All` / `Error` /
+    `Warn` / `Info`) with color highlights, Timestamps toggle, Clear, and
+    Export to `.log`.
+  - **Files**: container filesystem browser with directory navigation, inline
+    text preview (up to 256 KiB with binary detection), Copy, Download and
+    Upload (`CopyFromContainer` / `CopyToContainer`).
+  - **Processes (`top`) & Changes (`diff`)**: live process table and
+    writable-layer filesystem changes (`Added` / `Modified` / `Deleted`).
+  - **Container actions**: Pause / Unpause, Rename, Commit to image, and live
+    Limits update (memory, CPUs, restart policy via `ContainerUpdate`).
+- **Containers, Images, Volumes & Networks management**:
+  - Clickable column-header sorting across all four resource tables.
+  - Multi-select bulk actions on Containers (Start / Stop / Restart / Remove)
+    and bulk Remove on Images, Volumes and custom Networks.
+  - State filter (`All` / `Running` / `Stopped`) and Prune stopped containers.
+  - Run container form expanded with Volume mounts, Working directory, and
+    Restart policy, plus quick **Run** directly from any image row or detail.
+  - Docker Hub **Search**, Cancel pull, Image detail (**Info** + **Layers**
+    history), **Tag**, **Save .tar**, and **Load .tar**.
+  - **Create volume**, **Prune volumes**, and Volume detail (mountpoint,
+    used-by containers, labels).
+  - Network filter, **Create network**, custom **Remove** (protecting
+    `bridge`/`host`/`none`), **Prune networks**, and Network detail with online
+    **Connect / Disconnect** of containers.
+- **Storage & system overview**: daemon system info, `system df` disk usage
+  breakdown (Images, Containers, Volumes, Build cache) and one-click
+  **Reclaim space**.
+- **Appearance, i18n, shortcuts & persistence**: System / Light / Dark theme
+  toggle, English / 简体中文 switcher, `Cmd/Ctrl+R` refresh and `Esc` back
+  shortcuts, and atomic settings persistence (`settings.json`).
+
 ## 0.1.0
 
 ### Foundation

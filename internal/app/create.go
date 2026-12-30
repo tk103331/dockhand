@@ -20,6 +20,9 @@ import (
 // createTimeout bounds creating and optionally starting a new container.
 const createTimeout = 60 * time.Second
 
+// restartPolicyOptions are the Docker restart policies offered in Run container.
+var restartPolicyOptions = []string{"no", "unless-stopped", "always", "on-failure"}
+
 // openCreateForm opens the Run container dialog with a fresh form. Advancing
 // createGen invalidates any create still in flight, so a request that started
 // under a previous form cannot complete into the freshly opened one. The
@@ -27,13 +30,21 @@ const createTimeout = 60 * time.Second
 // dialog once and bound its inputs to these very signal instances, so a
 // wholesale replacement would leave it watching signals nothing writes.
 func (a *App) openCreateForm() {
+	a.openCreateFormWithImage("")
+}
+
+// openCreateFormWithImage opens the Run container dialog pre-filled with img.
+func (a *App) openCreateFormWithImage(img string) {
 	a.createGen++
 	f := &a.create
-	f.Image.Set("")
+	f.Image.Set(img)
 	f.Name.Set("")
 	f.Command.Set("")
+	f.WorkingDir.Set("")
 	f.Env.Set("")
 	f.Ports.Set("")
+	f.Volumes.Set("")
+	f.RestartPolicy.Set("no")
 	f.AutoStart.Set(true)
 	f.Running.Set(false)
 	f.Err.Set("")
@@ -118,6 +129,23 @@ func parsePortLine(line string) (docker.PortSpec, error) {
 	return docker.PortSpec{HostPort: hostPort, ContainerPort: n, Protocol: proto}, nil
 }
 
+// parseVolumeLines parses newline-separated host_or_vol:container[:mode] specs.
+func parseVolumeLines(s string) ([]string, error) {
+	var out []string
+	for i, raw := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		src, dst, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(src) == "" || strings.TrimSpace(dst) == "" {
+			return nil, fmt.Errorf("volume mapping line %d %q is not valid: expected source:target", i+1, line)
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
+
 // createContainer validates the Run container form, creates the container
 // off the UI thread and, on success, refreshes the list and opens the new
 // container's detail page. Validation and engine errors show inline in the
@@ -146,6 +174,12 @@ func (a *App) createContainer() {
 		a.invalidate()
 		return
 	}
+	volumes, err := parseVolumeLines(f.Volumes.Get())
+	if err != nil {
+		f.Err.Set(err.Error())
+		a.invalidate()
+		return
+	}
 	command, err := splitCommand(f.Command.Get())
 	if err != nil {
 		f.Err.Set(err.Error())
@@ -158,13 +192,20 @@ func (a *App) createContainer() {
 		return
 	}
 	name := strings.TrimSpace(f.Name.Get())
+	restart := strings.TrimSpace(f.RestartPolicy.Get())
+	if restart == "no" {
+		restart = ""
+	}
 	spec := docker.ContainerSpec{
-		Image:     image,
-		Name:      name,
-		Command:   command,
-		Env:       env,
-		Ports:     ports,
-		AutoStart: f.AutoStart.Get(),
+		Image:         image,
+		Name:          name,
+		Command:       command,
+		WorkingDir:    strings.TrimSpace(f.WorkingDir.Get()),
+		Env:           env,
+		Ports:         ports,
+		Volumes:       volumes,
+		RestartPolicy: restart,
+		AutoStart:     f.AutoStart.Get(),
 	}
 	a.createGen++
 	gen := a.createGen
@@ -192,8 +233,11 @@ func (a *App) createContainer() {
 			ff.Image.Set("")
 			ff.Name.Set("")
 			ff.Command.Set("")
+			ff.WorkingDir.Set("")
 			ff.Env.Set("")
 			ff.Ports.Set("")
+			ff.Volumes.Set("")
+			ff.RestartPolicy.Set("no")
 			ff.Err.Set("")
 			a.RefreshContainers()
 			a.openContainer(res.ID, name)
@@ -253,7 +297,22 @@ func (a *App) createDialog() {
 					ui.TextArea(f.Ports).Placeholder("host:container, one per line (e.g. 8080:80)").Key("create-ports").
 						Label("Port mappings").Style(multiline).Disabled(f.Running)
 				})
-				choice.Toggle("Auto-start", f.AutoStart).Key("create-autostart").Disabled(f.Running)
+				createField("Volume mounts (optional)", func() {
+					ui.TextArea(f.Volumes).Placeholder("host_or_volume:container[:ro], one per line").Key("create-volumes").
+						Label("Volume mounts").Style(multiline).Disabled(f.Running)
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Basis(0), style.Gap(4)).Children(func() {
+						ui.Text("Working directory (optional)").Style(style.FontWeight(500), style.SingleLine(true))
+						ui.TextInput(f.WorkingDir).Placeholder("e.g. /app").Key("create-workdir").
+							Label("Working directory").Style(singleLine).Disabled(f.Running)
+					})
+					ui.Column().Style(style.Width(160), style.NoShrink(true), style.Gap(4)).Children(func() {
+						ui.Text("Restart policy").Style(style.FontWeight(500), style.SingleLine(true))
+						choice.Dropdown("Restart policy", restartPolicyOptions, f.RestartPolicy).Key("create-restart").
+							Style(style.Width(style.Fill), style.Height(32), style.Padding(2, 8)).Disabled(f.Running)
+					})
+				})
 			})
 		})
 		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
@@ -261,7 +320,9 @@ func (a *App) createDialog() {
 				ui.Text(f.Err).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
 			})
 		})
-		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			choice.Toggle("Auto-start", f.AutoStart).Key("create-autostart").Disabled(f.Running)
+			ui.Spacer()
 			ui.Show(f.Running, func() { typography.Caption("Creating…") })
 			button.Ghost("Cancel", a.closeCreateForm).Key("create-cancel").Disabled(f.Running)
 			button.LoadingButton("Create container", f.Running, a.createContainer).Key("create-submit").Disabled(f.Running)

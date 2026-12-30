@@ -12,6 +12,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/api/types/volume"
 
@@ -48,12 +49,17 @@ const (
 type Page string
 
 const (
-	pageContainers Page = "containers"
-	pageDetail     Page = "detail"
-	pageImages     Page = "images"
-	pageVolumes    Page = "volumes"
-	pageNetworks   Page = "networks"
-	pageEvents     Page = "events"
+	pageContainers    Page = "containers"
+	pageCompose       Page = "compose"
+	pageDetail        Page = "detail"
+	pageImages        Page = "images"
+	pageImageDetail   Page = "image_detail"
+	pageVolumes       Page = "volumes"
+	pageVolumeDetail  Page = "volume_detail"
+	pageNetworks      Page = "networks"
+	pageNetworkDetail Page = "network_detail"
+	pageEvents        Page = "events"
+	pageStorage       Page = "storage"
 )
 
 // Options configures New.
@@ -74,6 +80,15 @@ type Options struct {
 	Post func(func())
 	// Timeout bounds each request. Zero uses docker.DefaultTimeout.
 	Timeout time.Duration
+	// Optional platform hooks (default to MyGo / docker package functions).
+	OpenExternal      func(string) error
+	SaveDialog        func(mygo.SaveDialogOptions) (string, error)
+	OpenDialog        func(mygo.OpenDialogOptions) ([]string, error)
+	NewEngine         func(host string) docker.Engine
+	DiscoverEndpoints func() []docker.EndpointOption
+	// SettingsPath persists theme, language, auto-refresh, and daemon host.
+	// Empty disables disk persistence (the default in tests).
+	SettingsPath string
 }
 
 // Confirm is a pending confirmation alert.
@@ -107,18 +122,34 @@ type detailState struct {
 	InspectErrKind *ui.Signal[docker.Kind]
 	InspectSeq     int
 
-	Logs          *ui.Signal[[]string] // at most maxLogLines, oldest first
-	LogsBase      *ui.Signal[int]      // count of lines dropped from the front; Logs[i] has key LogsBase+i
-	LogsState     *ui.Signal[LoadState]
-	LogsErr       *ui.Signal[string]
-	LogsSeq       int
-	LogsTail      *ui.Signal[string] // number of lines from the end, as the daemon's tail parameter
-	LogsFollow    *ui.Signal[bool]   // stream with Follow when true, fetch once when false
-	LogsStreaming *ui.Signal[bool]
-	logsCancel    context.CancelFunc
+	Logs           *ui.Signal[[]string] // at most maxLogLines, oldest first
+	LogsBase       *ui.Signal[int]      // count of lines dropped from the front; Logs[i] has key LogsBase+i
+	LogsState      *ui.Signal[LoadState]
+	LogsErr        *ui.Signal[string]
+	LogsSeq        int
+	LogsTail       *ui.Signal[string] // number of lines from the end, as the daemon's tail parameter
+	LogsFollow     *ui.Signal[bool]   // stream with Follow when true, fetch once when false
+	LogsStreaming  *ui.Signal[bool]
+	LogsFilter     *ui.Signal[string] // substring filter on displayed log lines
+	LogsLevel      *ui.Signal[string] // "All", "Error", "Warn", "Info"
+	LogsTimestamps *ui.Signal[bool]   // whether to request daemon timestamps
+	logsCancel     context.CancelFunc
+
+	ShowRawJSON *ui.Signal[bool]
+
+	Top      *ui.Signal[docker.ContainerTopResult]
+	TopState *ui.Signal[LoadState]
+	TopErr   *ui.Signal[string]
+	TopSeq   int
+
+	Diff      *ui.Signal[[]container.FilesystemChange]
+	DiffState *ui.Signal[LoadState]
+	DiffErr   *ui.Signal[string]
+	DiffSeq   int
 
 	stats statsState
 	shell terminalState
+	files filesState
 }
 
 // newDetailState builds the signal fields of a fresh detail view.
@@ -139,8 +170,19 @@ func newDetailState() detailState {
 		LogsTail:       ui.NewSignal(defaultLogTail),
 		LogsFollow:     ui.NewSignal(true),
 		LogsStreaming:  ui.NewSignal(false),
+		LogsFilter:     ui.NewSignal(""),
+		LogsLevel:      ui.NewSignal(logLevelAll),
+		LogsTimestamps: ui.NewSignal(false),
+		ShowRawJSON:    ui.NewSignal(false),
+		Top:            ui.NewSignalFunc(docker.ContainerTopResult{}, nil),
+		TopState:       ui.NewSignal(LoadIdle),
+		TopErr:         ui.NewSignal(""),
+		Diff:           ui.NewSignalFunc([]container.FilesystemChange(nil), nil),
+		DiffState:      ui.NewSignal(LoadIdle),
+		DiffErr:        ui.NewSignal(""),
 		stats:          newStatsState(),
 		shell:          newTerminalState(),
+		files:          newFilesState(),
 	}
 }
 
@@ -155,29 +197,257 @@ type eventEntry struct {
 // so the dialog's inputs bind to them directly and so the dialog re-renders
 // when a create finishes.
 type createForm struct {
-	Open      *ui.Signal[bool]
-	Image     *ui.Signal[string]
-	Name      *ui.Signal[string]
-	Command   *ui.Signal[string]
-	Env       *ui.Signal[string] // one KEY=value per line
-	Ports     *ui.Signal[string] // one host:container mapping per line
-	AutoStart *ui.Signal[bool]
-	Running   *ui.Signal[bool]
-	Err       *ui.Signal[string]
+	Open          *ui.Signal[bool]
+	Image         *ui.Signal[string]
+	Name          *ui.Signal[string]
+	Command       *ui.Signal[string]
+	WorkingDir    *ui.Signal[string]
+	Env           *ui.Signal[string] // one KEY=value per line
+	Ports         *ui.Signal[string] // one host:container mapping per line
+	Volumes       *ui.Signal[string] // one host:container[:ro] mapping per line
+	RestartPolicy *ui.Signal[string] // "no", "unless-stopped", "always", "on-failure"
+	AutoStart     *ui.Signal[bool]
+	Running       *ui.Signal[bool]
+	Err           *ui.Signal[string]
 }
 
 // newCreateForm builds the signal fields of a fresh Run container form.
 func newCreateForm() createForm {
 	return createForm{
-		Open:      ui.NewSignal(false),
-		Image:     ui.NewSignal(""),
-		Name:      ui.NewSignal(""),
-		Command:   ui.NewSignal(""),
-		Env:       ui.NewSignal(""),
-		Ports:     ui.NewSignal(""),
-		AutoStart: ui.NewSignal(true),
-		Running:   ui.NewSignal(false),
-		Err:       ui.NewSignal(""),
+		Open:          ui.NewSignal(false),
+		Image:         ui.NewSignal(""),
+		Name:          ui.NewSignal(""),
+		Command:       ui.NewSignal(""),
+		WorkingDir:    ui.NewSignal(""),
+		Env:           ui.NewSignal(""),
+		Ports:         ui.NewSignal(""),
+		Volumes:       ui.NewSignal(""),
+		RestartPolicy: ui.NewSignal("no"),
+		AutoStart:     ui.NewSignal(true),
+		Running:       ui.NewSignal(false),
+		Err:           ui.NewSignal(""),
+	}
+}
+
+// renameForm is the state of the Rename container modal.
+type renameForm struct {
+	Open        *ui.Signal[bool]
+	ContainerID *ui.Signal[string]
+	CurrentName *ui.Signal[string]
+	NewName     *ui.Signal[string]
+	Running     *ui.Signal[bool]
+	Err         *ui.Signal[string]
+}
+
+func newRenameForm() renameForm {
+	return renameForm{
+		Open:        ui.NewSignal(false),
+		ContainerID: ui.NewSignal(""),
+		CurrentName: ui.NewSignal(""),
+		NewName:     ui.NewSignal(""),
+		Running:     ui.NewSignal(false),
+		Err:         ui.NewSignal(""),
+	}
+}
+
+// volumeCreateForm is the state of the Create volume modal.
+type volumeCreateForm struct {
+	Open    *ui.Signal[bool]
+	Name    *ui.Signal[string]
+	Driver  *ui.Signal[string]
+	Running *ui.Signal[bool]
+	Err     *ui.Signal[string]
+}
+
+func newVolumeCreateForm() volumeCreateForm {
+	return volumeCreateForm{
+		Open:    ui.NewSignal(false),
+		Name:    ui.NewSignal(""),
+		Driver:  ui.NewSignal("local"),
+		Running: ui.NewSignal(false),
+		Err:     ui.NewSignal(""),
+	}
+}
+
+// networkCreateForm is the state of the Create network modal.
+type networkCreateForm struct {
+	Open     *ui.Signal[bool]
+	Name     *ui.Signal[string]
+	Driver   *ui.Signal[string]
+	Internal *ui.Signal[bool]
+	Running  *ui.Signal[bool]
+	Err      *ui.Signal[string]
+}
+
+func newNetworkCreateForm() networkCreateForm {
+	return networkCreateForm{
+		Open:     ui.NewSignal(false),
+		Name:     ui.NewSignal(""),
+		Driver:   ui.NewSignal("bridge"),
+		Internal: ui.NewSignal(false),
+		Running:  ui.NewSignal(false),
+		Err:      ui.NewSignal(""),
+	}
+}
+
+// imageDetailState holds the open image detail view state.
+type imageDetailState struct {
+	Tab     *ui.Signal[string]
+	Ref     *ui.Signal[string]
+	ID      *ui.Signal[string]
+	Inspect *ui.Signal[image.InspectResponse]
+	History *ui.Signal[[]image.HistoryResponseItem]
+	State   *ui.Signal[LoadState]
+	Err     *ui.Signal[string]
+	ErrKind *ui.Signal[docker.Kind]
+	Seq     int
+}
+
+func newImageDetailState() imageDetailState {
+	return imageDetailState{
+		Tab:     ui.NewSignal("Info"),
+		Ref:     ui.NewSignal(""),
+		ID:      ui.NewSignal(""),
+		Inspect: ui.NewSignalFunc(image.InspectResponse{}, nil),
+		History: ui.NewSignalFunc([]image.HistoryResponseItem(nil), nil),
+		State:   ui.NewSignal(LoadIdle),
+		Err:     ui.NewSignal(""),
+		ErrKind: ui.NewSignal(docker.Kind("")),
+	}
+}
+
+// volumeDetailState holds the open volume detail view state.
+type volumeDetailState struct {
+	Name   *ui.Signal[string]
+	Volume *ui.Signal[volume.Volume]
+}
+
+func newVolumeDetailState() volumeDetailState {
+	return volumeDetailState{
+		Name:   ui.NewSignal(""),
+		Volume: ui.NewSignalFunc(volume.Volume{}, nil),
+	}
+}
+
+// networkDetailState holds the open network detail view state.
+type networkDetailState struct {
+	ID      *ui.Signal[string]
+	Name    *ui.Signal[string]
+	Inspect *ui.Signal[network.Inspect]
+	State   *ui.Signal[LoadState]
+	Err     *ui.Signal[string]
+	ErrKind *ui.Signal[docker.Kind]
+	Seq     int
+}
+
+func newNetworkDetailState() networkDetailState {
+	return networkDetailState{
+		ID:      ui.NewSignal(""),
+		Name:    ui.NewSignal(""),
+		Inspect: ui.NewSignalFunc(network.Inspect{}, nil),
+		State:   ui.NewSignal(LoadIdle),
+		Err:     ui.NewSignal(""),
+		ErrKind: ui.NewSignal(docker.Kind("")),
+	}
+}
+
+// endpointForm is the state of the Docker daemon / context switcher modal.
+type endpointForm struct {
+	Open       *ui.Signal[bool]
+	Options    *ui.Signal[[]docker.EndpointOption]
+	CustomHost *ui.Signal[string]
+	Err        *ui.Signal[string]
+}
+
+func newEndpointForm() endpointForm {
+	return endpointForm{
+		Open:       ui.NewSignal(false),
+		Options:    ui.NewSignalFunc([]docker.EndpointOption(nil), nil),
+		CustomHost: ui.NewSignal(""),
+		Err:        ui.NewSignal(""),
+	}
+}
+
+// commitForm is the state of the Commit container to image modal.
+type commitForm struct {
+	Open        *ui.Signal[bool]
+	ContainerID *ui.Signal[string]
+	Ref         *ui.Signal[string]
+	Comment     *ui.Signal[string]
+	Running     *ui.Signal[bool]
+	Err         *ui.Signal[string]
+}
+
+func newCommitForm() commitForm {
+	return commitForm{
+		Open:        ui.NewSignal(false),
+		ContainerID: ui.NewSignal(""),
+		Ref:         ui.NewSignal(""),
+		Comment:     ui.NewSignal(""),
+		Running:     ui.NewSignal(false),
+		Err:         ui.NewSignal(""),
+	}
+}
+
+// updateForm is the state of the Update container resource limits modal.
+type updateForm struct {
+	Open          *ui.Signal[bool]
+	ContainerID   *ui.Signal[string]
+	MemoryMB      *ui.Signal[string] // integer MiB, optional
+	CPUs          *ui.Signal[string] // decimal CPUs (e.g. 1.5), optional
+	RestartPolicy *ui.Signal[string] // "no", "unless-stopped", "always", "on-failure"
+	Running       *ui.Signal[bool]
+	Err           *ui.Signal[string]
+}
+
+func newUpdateForm() updateForm {
+	return updateForm{
+		Open:          ui.NewSignal(false),
+		ContainerID:   ui.NewSignal(""),
+		MemoryMB:      ui.NewSignal(""),
+		CPUs:          ui.NewSignal(""),
+		RestartPolicy: ui.NewSignal("no"),
+		Running:       ui.NewSignal(false),
+		Err:           ui.NewSignal(""),
+	}
+}
+
+// imageTagForm is the state of the Tag image modal.
+type imageTagForm struct {
+	Open    *ui.Signal[bool]
+	Source  *ui.Signal[string]
+	Target  *ui.Signal[string]
+	Running *ui.Signal[bool]
+	Err     *ui.Signal[string]
+}
+
+func newImageTagForm() imageTagForm {
+	return imageTagForm{
+		Open:    ui.NewSignal(false),
+		Source:  ui.NewSignal(""),
+		Target:  ui.NewSignal(""),
+		Running: ui.NewSignal(false),
+		Err:     ui.NewSignal(""),
+	}
+}
+
+// hubSearchState holds Docker Hub image search results on the Images page.
+type hubSearchState struct {
+	Open    *ui.Signal[bool]
+	Query   *ui.Signal[string]
+	Results *ui.Signal[[]registry.SearchResult]
+	State   *ui.Signal[LoadState]
+	Err     *ui.Signal[string]
+	Seq     int
+}
+
+func newHubSearchState() hubSearchState {
+	return hubSearchState{
+		Open:    ui.NewSignal(false),
+		Query:   ui.NewSignal(""),
+		Results: ui.NewSignalFunc([]registry.SearchResult(nil), nil),
+		State:   ui.NewSignal(LoadIdle),
+		Err:     ui.NewSignal(""),
 	}
 }
 
@@ -189,16 +459,24 @@ func newCreateForm() createForm {
 // request or after the window closed. Setting a signal wakes the window so the
 // bound elements update; plain fields are internal bookkeeping.
 type App struct {
-	engine    docker.Engine
-	version   string
-	icon      []byte
-	runtimeOS string
-	asyncFn   func(func())
-	postFn    func(func())
-	timeout   time.Duration
+	engine           docker.Engine
+	version          string
+	icon             []byte
+	runtimeOS        string
+	asyncFn          func(func())
+	postFn           func(func())
+	openExternalFn   func(string) error
+	saveDialogFn     func(mygo.SaveDialogOptions) (string, error)
+	openDialogFn     func(mygo.OpenDialogOptions) ([]string, error)
+	newEngineFn      func(string) docker.Engine
+	discoverEndptsFn func() []docker.EndpointOption
+	settingsPath     string
+	timeout          time.Duration
 
 	win    *mygo.Window
+	tray   *mygo.Tray
 	closed bool
+	host   *ui.Signal[string]
 
 	page *ui.Signal[Page]
 	// sidebarSel is the sidebar's selected value, kept in sync with page. The
@@ -217,41 +495,97 @@ type App struct {
 	daemonSeq     int
 
 	// Containers state.
-	containers        *ui.Signal[[]container.Summary]
-	containersState   *ui.Signal[LoadState]
-	containersErr     *ui.Signal[string]
-	containersErrKind *ui.Signal[docker.Kind]
-	containersSeq     int
-	containersBusy    bool
-	containerFilter   *ui.Signal[string]
-	pending           *ui.Signal[map[string]string] // container ID -> action in flight
+	containers           *ui.Signal[[]container.Summary]
+	containersState      *ui.Signal[LoadState]
+	containersErr        *ui.Signal[string]
+	containersErrKind    *ui.Signal[docker.Kind]
+	containersSeq        int
+	containersBusy       bool
+	containerFilter      *ui.Signal[string]
+	containerStateFilter *ui.Signal[string] // "All", "Running", "Stopped"
+	containerSort        *ui.Signal[ui.SortOrder]
+	pending              *ui.Signal[map[string]string] // container ID -> action in flight
+	pruningContainers    *ui.Signal[bool]
+	selectedContainers   *ui.Signal[map[string]bool]
+	bulkBusy             *ui.Signal[bool]
+	rename               renameForm
+	renameGen            int
+	commit               commitForm
+	commitGen            int
+	update               updateForm
+	updateGen            int
+	endpointDlg          endpointForm
+
+	// Compose projects state.
+	composeFilter    *ui.Signal[string]
+	composeCollapsed *ui.Signal[map[string]bool]
+	composePending   *ui.Signal[map[string]string] // project name -> action in flight
 
 	// Images state.
-	images        *ui.Signal[[]image.Summary]
-	imagesState   *ui.Signal[LoadState]
-	imagesErr     *ui.Signal[string]
-	imagesErrKind *ui.Signal[docker.Kind]
-	imagesSeq     int
-	imagesBusy    bool
-	imageFilter   *ui.Signal[string]
-	pendingImg    *ui.Signal[map[string]string] // image reference -> action in flight
-	pruning       *ui.Signal[bool]
+	images          *ui.Signal[[]image.Summary]
+	imagesState     *ui.Signal[LoadState]
+	imagesErr       *ui.Signal[string]
+	imagesErrKind   *ui.Signal[docker.Kind]
+	imagesSeq       int
+	imagesBusy      bool
+	imageFilter     *ui.Signal[string]
+	imageSort       *ui.Signal[ui.SortOrder]
+	selectedImages  *ui.Signal[map[string]bool]
+	bulkImgBusy     *ui.Signal[bool]
+	pendingImg      *ui.Signal[map[string]string] // image reference -> action in flight
+	pruning         *ui.Signal[bool]
+	imgDetail       imageDetailState
+	hubSearch       hubSearchState
+	imgTag          imageTagForm
+	imgTagGen       int
+	imgTransferBusy *ui.Signal[bool]
 
 	// Volumes state.
-	volumes        *ui.Signal[[]volume.Volume]
-	volumesState   *ui.Signal[LoadState]
-	volumesErr     *ui.Signal[string]
-	volumesErrKind *ui.Signal[docker.Kind]
-	volumesSeq     int
-	volumeFilter   *ui.Signal[string]
-	pendingVolumes *ui.Signal[map[string]string] // volume name -> action in flight
+	volumes         *ui.Signal[[]volume.Volume]
+	volumesState    *ui.Signal[LoadState]
+	volumesErr      *ui.Signal[string]
+	volumesErrKind  *ui.Signal[docker.Kind]
+	volumesSeq      int
+	volumeFilter    *ui.Signal[string]
+	volumeSort      *ui.Signal[ui.SortOrder]
+	selectedVolumes *ui.Signal[map[string]bool]
+	bulkVolBusy     *ui.Signal[bool]
+	pendingVolumes  *ui.Signal[map[string]string] // volume name -> action in flight
+	pruningVolumes  *ui.Signal[bool]
+	volCreate       volumeCreateForm
+	volCreateGen    int
+	volDetail       volumeDetailState
 
 	// Networks state.
-	networks        *ui.Signal[[]network.Summary]
-	networksState   *ui.Signal[LoadState]
-	networksErr     *ui.Signal[string]
-	networksErrKind *ui.Signal[docker.Kind]
-	networksSeq     int
+	networks         *ui.Signal[[]network.Summary]
+	networksState    *ui.Signal[LoadState]
+	networksErr      *ui.Signal[string]
+	networksErrKind  *ui.Signal[docker.Kind]
+	networksSeq      int
+	networkFilter    *ui.Signal[string]
+	networkSort      *ui.Signal[ui.SortOrder]
+	selectedNetworks *ui.Signal[map[string]bool]
+	bulkNetBusy      *ui.Signal[bool]
+	pendingNetworks  *ui.Signal[map[string]string]
+	pruningNetworks  *ui.Signal[bool]
+	netCreate        networkCreateForm
+	netCreateGen     int
+	netDetail        networkDetailState
+	netConnectTarget *ui.Signal[string]
+	netConnectBusy   *ui.Signal[bool]
+
+	// Storage / System state.
+	systemInfo     *ui.Signal[system.Info]
+	diskUsage      *ui.Signal[docker.DiskUsageSummary]
+	storageState   *ui.Signal[LoadState]
+	storageErr     *ui.Signal[string]
+	storageErrKind *ui.Signal[docker.Kind]
+	storageSeq     int
+	storagePruning *ui.Signal[bool]
+
+	// Theme and language preferences.
+	themeSource *ui.Signal[mygo.ThemeSource]
+	lang        *ui.Signal[string]
 
 	// Container detail state.
 	shellWorkers sync.WaitGroup
@@ -298,65 +632,134 @@ func New(opts Options) *App {
 	if timeout <= 0 {
 		timeout = docker.DefaultTimeout
 	}
+	initHost := ""
+	if opts.Engine != nil {
+		initHost = opts.Engine.Host()
+	}
+	saved := LoadSettings(opts.SettingsPath)
+	initTheme := parseThemeSource(saved.Theme)
+	initLang := langEN
+	if saved.Lang == langZH {
+		initLang = langZH
+	}
+	initAutoRefresh := true
+	if saved.AutoRefresh != nil {
+		initAutoRefresh = *saved.AutoRefresh
+	}
 	return &App{
-		engine:            opts.Engine,
-		version:           opts.Version,
-		icon:              opts.Icon,
-		runtimeOS:         opts.RuntimeOS,
-		asyncFn:           opts.Async,
-		postFn:            opts.Post,
-		timeout:           timeout,
-		page:              ui.NewSignal(pageContainers),
-		sidebarSel:        ui.NewSignal(string(pageContainers)),
-		confirm:           ui.NewSignal[*Confirm](nil),
-		notice:            ui.NewSignal(notice{}),
-		daemonState:       ui.NewSignal(DaemonConnecting),
-		daemonVersion:     ui.NewSignal(""),
-		daemonAPI:         ui.NewSignal(""),
-		daemonErr:         ui.NewSignal(""),
-		containers:        ui.NewSignalFunc([]container.Summary(nil), nil),
-		containersState:   ui.NewSignal(LoadIdle),
-		containersErr:     ui.NewSignal(""),
-		containersErrKind: ui.NewSignal(docker.Kind("")),
-		containerFilter:   ui.NewSignal(""),
-		pending:           ui.NewSignalFunc(map[string]string{}, nil),
-		images:            ui.NewSignalFunc([]image.Summary(nil), nil),
-		imagesState:       ui.NewSignal(LoadIdle),
-		imagesErr:         ui.NewSignal(""),
-		imagesErrKind:     ui.NewSignal(docker.Kind("")),
-		imageFilter:       ui.NewSignal(""),
-		pendingImg:        ui.NewSignalFunc(map[string]string{}, nil),
-		pruning:           ui.NewSignal(false),
-		volumes:           ui.NewSignalFunc([]volume.Volume(nil), nil),
-		volumesState:      ui.NewSignal(LoadIdle),
-		volumesErr:        ui.NewSignal(""),
-		volumesErrKind:    ui.NewSignal(docker.Kind("")),
-		volumeFilter:      ui.NewSignal(""),
-		pendingVolumes:    ui.NewSignalFunc(map[string]string{}, nil),
-		networks:          ui.NewSignalFunc([]network.Summary(nil), nil),
-		networksState:     ui.NewSignal(LoadIdle),
-		networksErr:       ui.NewSignal(""),
-		networksErrKind:   ui.NewSignal(docker.Kind("")),
-		detail:            newDetailState(),
-		events:            ui.NewSignalFunc([]eventEntry(nil), nil),
-		eventsState:       ui.NewSignal(LoadIdle),
-		eventsErr:         ui.NewSignal(""),
-		eventsErrKind:     ui.NewSignal(docker.Kind("")),
-		eventsPaused:      ui.NewSignal(false),
-		eventsStreaming:   ui.NewSignal(false),
-		pullRef:           ui.NewSignal(""),
-		pullActiveRef:     ui.NewSignal(""),
-		pullRunning:       ui.NewSignal(false),
-		pullProgress:      ui.NewSignal(-1.0),
-		pullStatus:        ui.NewSignalFunc([]string(nil), nil),
-		pullErr:           ui.NewSignal(""),
-		create:            newCreateForm(),
-		autoRefresh:       ui.NewSignal(true),
+		engine:               opts.Engine,
+		version:              opts.Version,
+		icon:                 opts.Icon,
+		runtimeOS:            opts.RuntimeOS,
+		asyncFn:              opts.Async,
+		postFn:               opts.Post,
+		openExternalFn:       opts.OpenExternal,
+		saveDialogFn:         opts.SaveDialog,
+		openDialogFn:         opts.OpenDialog,
+		newEngineFn:          opts.NewEngine,
+		discoverEndptsFn:     opts.DiscoverEndpoints,
+		settingsPath:         opts.SettingsPath,
+		timeout:              timeout,
+		host:                 ui.NewSignal(initHost),
+		page:                 ui.NewSignal(pageContainers),
+		sidebarSel:           ui.NewSignal(string(pageContainers)),
+		confirm:              ui.NewSignal[*Confirm](nil),
+		notice:               ui.NewSignal(notice{}),
+		daemonState:          ui.NewSignal(DaemonConnecting),
+		daemonVersion:        ui.NewSignal(""),
+		daemonAPI:            ui.NewSignal(""),
+		daemonErr:            ui.NewSignal(""),
+		containers:           ui.NewSignalFunc([]container.Summary(nil), nil),
+		containersState:      ui.NewSignal(LoadIdle),
+		containersErr:        ui.NewSignal(""),
+		containersErrKind:    ui.NewSignal(docker.Kind("")),
+		containerFilter:      ui.NewSignal(""),
+		containerStateFilter: ui.NewSignal(containerFilterAll),
+		containerSort:        ui.NewSignal(ui.SortOrder{}),
+		pending:              ui.NewSignalFunc(map[string]string{}, nil),
+		pruningContainers:    ui.NewSignal(false),
+		selectedContainers:   ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkBusy:             ui.NewSignal(false),
+		rename:               newRenameForm(),
+		commit:               newCommitForm(),
+		update:               newUpdateForm(),
+		endpointDlg:          newEndpointForm(),
+		composeFilter:        ui.NewSignal(""),
+		composeCollapsed:     ui.NewSignalFunc(map[string]bool{}, nil),
+		composePending:       ui.NewSignalFunc(map[string]string{}, nil),
+		images:               ui.NewSignalFunc([]image.Summary(nil), nil),
+		imagesState:          ui.NewSignal(LoadIdle),
+		imagesErr:            ui.NewSignal(""),
+		imagesErrKind:        ui.NewSignal(docker.Kind("")),
+		imageFilter:          ui.NewSignal(""),
+		imageSort:            ui.NewSignal(ui.SortOrder{}),
+		selectedImages:       ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkImgBusy:          ui.NewSignal(false),
+		pendingImg:           ui.NewSignalFunc(map[string]string{}, nil),
+		pruning:              ui.NewSignal(false),
+		imgDetail:            newImageDetailState(),
+		hubSearch:            newHubSearchState(),
+		imgTag:               newImageTagForm(),
+		imgTransferBusy:      ui.NewSignal(false),
+		volumes:              ui.NewSignalFunc([]volume.Volume(nil), nil),
+		volumesState:         ui.NewSignal(LoadIdle),
+		volumesErr:           ui.NewSignal(""),
+		volumesErrKind:       ui.NewSignal(docker.Kind("")),
+		volumeFilter:         ui.NewSignal(""),
+		volumeSort:           ui.NewSignal(ui.SortOrder{}),
+		selectedVolumes:      ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkVolBusy:          ui.NewSignal(false),
+		pendingVolumes:       ui.NewSignalFunc(map[string]string{}, nil),
+		pruningVolumes:       ui.NewSignal(false),
+		volCreate:            newVolumeCreateForm(),
+		volDetail:            newVolumeDetailState(),
+		networks:             ui.NewSignalFunc([]network.Summary(nil), nil),
+		networksState:        ui.NewSignal(LoadIdle),
+		networksErr:          ui.NewSignal(""),
+		networksErrKind:      ui.NewSignal(docker.Kind("")),
+		networkFilter:        ui.NewSignal(""),
+		networkSort:          ui.NewSignal(ui.SortOrder{}),
+		selectedNetworks:     ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkNetBusy:          ui.NewSignal(false),
+		pendingNetworks:      ui.NewSignalFunc(map[string]string{}, nil),
+		pruningNetworks:      ui.NewSignal(false),
+		netCreate:            newNetworkCreateForm(),
+		netDetail:            newNetworkDetailState(),
+		netConnectTarget:     ui.NewSignal(""),
+		netConnectBusy:       ui.NewSignal(false),
+		systemInfo:           ui.NewSignalFunc(system.Info{}, nil),
+		diskUsage:            ui.NewSignalFunc(docker.DiskUsageSummary{}, nil),
+		storageState:         ui.NewSignal(LoadIdle),
+		storageErr:           ui.NewSignal(""),
+		storageErrKind:       ui.NewSignal(docker.Kind("")),
+		storagePruning:       ui.NewSignal(false),
+		themeSource:          ui.NewSignal(initTheme),
+		lang:                 ui.NewSignal(initLang),
+		detail:               newDetailState(),
+		events:               ui.NewSignalFunc([]eventEntry(nil), nil),
+		eventsState:          ui.NewSignal(LoadIdle),
+		eventsErr:            ui.NewSignal(""),
+		eventsErrKind:        ui.NewSignal(docker.Kind("")),
+		eventsPaused:         ui.NewSignal(false),
+		eventsStreaming:      ui.NewSignal(false),
+		pullRef:              ui.NewSignal(""),
+		pullActiveRef:        ui.NewSignal(""),
+		pullRunning:          ui.NewSignal(false),
+		pullProgress:         ui.NewSignal(-1.0),
+		pullStatus:           ui.NewSignalFunc([]string(nil), nil),
+		pullErr:              ui.NewSignal(""),
+		create:               newCreateForm(),
+		autoRefresh:          ui.NewSignal(initAutoRefresh),
 	}
 }
 
 // Host returns the Docker daemon endpoint the app talks to, or "".
 func (a *App) Host() string {
+	if a.host != nil {
+		if h := a.host.Get(); h != "" {
+			return h
+		}
+	}
 	if a.engine == nil {
 		return ""
 	}
@@ -422,6 +825,10 @@ func (a *App) OpenWindow() {
 			_ = a.win.SetIcon(a.icon)
 		}
 	}
+	if src := a.themeSource.Peek(); src != mygo.ThemeSystem {
+		mygo.Theme.SetSource(src)
+	}
+	a.setupTray()
 	a.RefreshStatus()
 	a.RefreshContainers()
 	a.startAutoRefresh()
@@ -463,14 +870,17 @@ func (a *App) RefreshStatus() {
 			if pingErr != nil {
 				a.daemonState.Set(DaemonUnreachable)
 				a.daemonErr.Set(docker.UserMessage(pingErr))
+				a.updateTrayMenu()
 				return
 			}
 			a.daemonState.Set(DaemonConnected)
 			a.daemonAPI.Set(ping.APIVersion)
 			if infoErr == nil {
 				a.daemonVersion.Set(info.ServerVersion)
+				a.systemInfo.Set(info)
 			}
 			a.daemonErr.Set("")
+			a.updateTrayMenu()
 		})
 	})
 }
@@ -528,6 +938,8 @@ func (a *App) refreshContainers(quiet bool) {
 			a.containersState.Set(LoadLoaded)
 			a.containersErr.Set("")
 			a.containersErrKind.Set(docker.Kind(""))
+			a.pruneSelection(items)
+			a.updateTrayMenu()
 		})
 	})
 }
@@ -671,7 +1083,7 @@ func (a *App) RefreshNetworks() {
 // refreshPage loads the data of the page shown, if it is not loaded yet.
 func (a *App) refreshPage(p Page) {
 	switch p {
-	case pageContainers:
+	case pageContainers, pageCompose:
 		a.RefreshContainers()
 	case pageImages:
 		a.RefreshImages()
@@ -681,6 +1093,8 @@ func (a *App) refreshPage(p Page) {
 		a.RefreshNetworks()
 	case pageEvents:
 		a.startEvents()
+	case pageStorage:
+		a.RefreshStorage()
 	}
 }
 
@@ -692,14 +1106,17 @@ func (a *App) stopDetailActivity() {
 	a.stopLogs()
 	a.stopStatsPoll()
 	a.stopTerminal()
+	a.stopFiles()
 	a.detail.LogsSeq++
 	a.detail.InspectSeq++
+	a.detail.TopSeq++
+	a.detail.DiffSeq++
 }
 
 // navigate switches the main pane to p and refreshes its data.
 func (a *App) navigate(p Page) {
 	switch p {
-	case pageContainers, pageImages, pageVolumes, pageNetworks, pageEvents:
+	case pageContainers, pageCompose, pageImages, pageVolumes, pageNetworks, pageEvents, pageStorage:
 	default:
 		return
 	}
@@ -757,11 +1174,35 @@ func (a *App) markClosed() {
 	a.volumesSeq++
 	a.networksSeq++
 	a.daemonSeq++
+	a.storageSeq++
+	a.imgDetail.Seq++
+	a.netDetail.Seq++
 	a.stopDetailActivity()
 	a.confirm.Set(nil)
 	a.create.Open.Set(false)
 	a.createGen++
 	a.create.Running.Set(false)
+	a.rename.Open.Set(false)
+	a.renameGen++
+	a.rename.Running.Set(false)
+	a.volCreate.Open.Set(false)
+	a.volCreateGen++
+	a.volCreate.Running.Set(false)
+	a.netCreate.Open.Set(false)
+	a.netCreateGen++
+	a.netCreate.Running.Set(false)
+	a.commit.Open.Set(false)
+	a.commitGen++
+	a.commit.Running.Set(false)
+	a.update.Open.Set(false)
+	a.updateGen++
+	a.update.Running.Set(false)
+	a.imgTag.Open.Set(false)
+	a.imgTagGen++
+	a.imgTag.Running.Set(false)
+	a.endpointDlg.Open.Set(false)
+	a.hubSearch.Seq++
+	a.destroyTray()
 	a.stopEvents()
 	a.stopAutoRefresh()
 	a.stopPull()

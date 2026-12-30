@@ -6,8 +6,10 @@ import (
 	"strings"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/feedback"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -181,7 +183,13 @@ func (a *App) pullBar() {
 			Style(style.Grow(1), style.Basis(0), style.MaxWidth(400), style.Padding(7, 12))
 		input.Disabled(a.pullRunning)
 		button.LoadingButton("Pull", a.pullRunning, a.pullImage).Key("pull-btn").Disabled(a.pullRunning)
+		button.IconLabel("Search Hub", "search", a.searchHub).Key("hub-search-btn").Disabled(a.pullRunning)
+		ui.Show(a.pullRunning, func() {
+			button.Outline("Cancel pull", a.stopPull).Key("pull-cancel")
+		})
 	})
+
+	a.hubSearchPanel()
 
 	ui.Show(func() bool { return a.pullRunning.Get() || a.pullErr.Get() != "" || len(a.pullStatus.Get()) > 0 }, func() {
 		layout.Panel(func() {
@@ -201,5 +209,98 @@ func (a *App) pullBar() {
 				ui.Text(a.pullErr).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
 			})
 		}).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(4))
+	})
+}
+
+// searchHub queries Docker Hub for the term currently entered in pullRef.
+func (a *App) searchHub() {
+	term := strings.TrimSpace(a.pullRef.Get())
+	if term == "" {
+		a.pullErr.Set("Enter a search term or image name first.")
+		a.invalidate()
+		return
+	}
+	if a.engine == nil {
+		a.pullErr.Set("Docker is not configured: no engine is available.")
+		a.invalidate()
+		return
+	}
+	a.pullErr.Set("")
+	hs := &a.hubSearch
+	hs.Seq++
+	seq := hs.Seq
+	hs.Query.Set(term)
+	hs.Open.Set(true)
+	hs.State.Set(LoadLoading)
+	hs.Err.Set("")
+	hs.Results.Set(nil)
+
+	engine := a.engine
+	timeout := a.timeout
+	a.runAsync(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		items, err := engine.ImageSearch(ctx, term, 15)
+		a.post(func() {
+			if a.closed || seq != a.hubSearch.Seq {
+				return
+			}
+			if err != nil {
+				a.hubSearch.State.Set(LoadError)
+				a.hubSearch.Err.Set(docker.UserMessage(err))
+				return
+			}
+			a.hubSearch.Results.Set(items)
+			a.hubSearch.State.Set(LoadLoaded)
+			a.hubSearch.Err.Set("")
+		})
+	})
+}
+
+func (a *App) hubSearchPanel() {
+	hs := &a.hubSearch
+	ui.Show(hs.Open, func() {
+		layout.Panel(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				sectionHeading("Docker Hub results", "globe")
+				ui.Spacer()
+				button.Ghost("Close", func() { hs.Open.Set(false) }).Key("hub-close").Style(style.Height(24), style.Padding(1, 8))
+			})
+			ui.Dynamic(func() {
+				switch hs.State.Get() {
+				case LoadLoading:
+					ui.Text("Searching Docker Hub…").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					return
+				case LoadError:
+					ui.Text(hs.Err.Get()).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
+					return
+				}
+				results := hs.Results.Get()
+				if len(results) == 0 {
+					typography.Caption("No images found on Docker Hub.")
+					return
+				}
+				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(180)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						for _, item := range results {
+							r := item
+							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(4, 6), style.Radius(6), style.Background(style.Palette.Background)).Children(func() {
+								ui.Text(r.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true))
+								if r.IsOfficial {
+									display.Badge("Official", display.BadgeOptions{Variant: display.BadgeSuccess})
+								}
+								typography.Caption(fmt.Sprintf("★ %d", r.StarCount)).Style(style.SingleLine(true))
+								ui.Text(r.Description).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Basis(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(r.Description)
+								button.Outline("Pull", func() {
+									a.pullRef.Set(r.Name + ":latest")
+									hs.Open.Set(false)
+									a.pullImage()
+								}).Key("hub-pull:"+r.Name).Style(style.Height(24), style.Padding(1, 8))
+							})
+						}
+					})
+				})
+			})
+		}).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(6))
 	})
 }

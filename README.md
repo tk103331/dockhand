@@ -31,10 +31,11 @@ on the GPU with [MyGo](https://github.com/egoist/mygo)'s native `ui` package and
 [CrychicUI](https://github.com/ELY-Open-Source/CrychicUI) widgets. It is one Go
 binary — no webview, no Electron, no `docker` CLI.
 
-> **Status: 0.1.0.** The app covers the day-to-day loop: containers, images,
-> volumes, networks, live events, and a tabbed container detail view with logs,
-> stats and an interactive shell. Compose stacks and image builds are not part
-> of this release.
+> **Status: 0.2.0.** Covers containers, Compose stacks, images, volumes,
+> networks, live events, storage disk usage, multi-daemon/context switching,
+> menu bar tray controls, and a seven-tab container detail view (overview,
+> logs, live stats, interactive shell, file browser, processes, and filesystem
+> changes).
 
 ## Screenshots
 
@@ -69,47 +70,60 @@ Live stats and a real interactive terminal, on the container detail page:
 
 ## Features
 
-- **Containers** — a table of name, image, state, status and ports; a filter
-  that matches any of those fields (and the ID); Start, Stop, Restart and
-  Remove with a confirmation dialog; Refresh. Clicking a name opens the
+- **Containers** — sortable table of name, image, state, status and ports;
+  text search plus All / Running / Stopped state filter; Start, Stop, Restart,
+  Pause / Unpause, Rename and Remove; multi-select bulk actions (Start, Stop,
+  Restart, Remove); Prune stopped containers. Clicking a name opens the
   container's detail page.
-- **Container detail** — four tabs that each start their work when opened and
-  stop it when you leave:
-  - **Overview** — the inspect summary: ID, image, created time, state,
-    ports, environment count and mounts.
-  - **Logs** — the last 100, 200, 500, 1000 or 2000 lines (200 by default),
-    with Follow / Stop following, Reload and Retry. Up to 5000 lines stay in
-    memory while the stream runs.
+- **Compose** — groups containers automatically by `com.docker.compose.project`
+  labels into collapsible stacks with working directory info, running/total
+  badges, and project-wide Start, Stop, Restart and Remove actions.
+- **Container detail** — seven tabs that start their work on demand and stop it
+  when you leave, plus Pause / Unpause, Rename, Commit to image, and live
+  Limits update (memory, CPUs, restart policy):
+  - **Overview** — inspect summary with Copy ID, clickable published TCP port
+    URLs (open in browser), full Environment variables, attached Networks,
+    Mounts, Labels, and a Raw JSON view.
+  - **Logs** — tail selector (100–2000 lines), Follow / Stop following,
+    real-time substring search, level filter (All / Error / Warn / Info) with
+    color highlights, Timestamps toggle, Clear, Reload and Export to `.log`.
   - **Stats** — CPU %, memory usage against the limit, network rx/tx, PIDs
     and block I/O, sampled every 2 seconds, plus a rolling CPU history chart
     (last 60 samples) with hover.
   - **Shell** — a real interactive terminal as a Docker exec TTY, rendered
-    by MyGo's terminal plugin (libghostty-vt). It starts `/bin/sh` and falls
-    back to `sh` once when the image has no `/bin/sh`. Leaving the tab closes
-    the session; any process left behind is cleaned up by its unique session
-    marker.
+    by MyGo's terminal plugin (libghostty-vt).
+  - **Files** — container filesystem browser with directory navigation, inline
+    text preview (up to 256 KiB with binary detection), Copy, Download and
+    Upload.
+  - **Processes** — live `top` process list inside the container.
+  - **Changes** — writable-layer filesystem diff (Added / Modified / Deleted).
 - **Events** — the daemon's live event stream with Pause, Resume and Clear;
   the last 500 events stay in memory, and stream errors show inline.
-- **Images** — repository, tag, ID, size and creation time; filter; Pull by
-  reference with a progress bar and per-layer status; Remove with
-  confirmation; Prune dangling images, reporting what was reclaimed.
-- **Volumes** — name, driver, size when the daemon reports usage, and created
-  time; filter; Remove with confirmation.
-- **Networks** — name, driver, scope, ID and created time.
-- **Run container** — a form for image, name, command, environment
-  (`KEY=value` per line), port mappings (`host:container[/proto]`, host port
-  optional) and auto-start. On success the list refreshes and the new
-  container's detail page opens.
-- **Auto-refresh** — a status bar toggle that reloads the Containers and
-  Images lists every 5 seconds, pausing while a dialog is open.
-- **Status bar** — daemon connection state (Connected / Connecting… / Daemon
-  unreachable), Docker server version, API version, daemon endpoint and app
-  version.
-- **In-app updates** — "Check for Updates…" in the app menu installs signed
-  releases in place (see [Releasing](#releasing)).
-- **Error handling** — an unreachable daemon shows the resolved socket path
-  and a Retry button; every action reports its outcome in a dismissible
-  banner.
+- **Images** — sortable table with filter, multi-select bulk remove, quick
+  **Run**, Docker Hub **Search**, **Pull** with progress bar and cancel,
+  **Load .tar**, Prune dangling images, and an Image detail view (**Info**,
+  **Layers** history, **Tag**, **Save .tar**).
+- **Volumes** — sortable table with filter, multi-select bulk remove,
+  **Create volume**, **Prune**, and Volume detail (mountpoint, used-by
+  containers, labels).
+- **Networks** — sortable table with filter, multi-select bulk remove (protecting
+  predefined `bridge` / `host` / `none`), **Create network**, **Prune**, and
+  Network detail (IPAM subnet/gateway, labels, and online Connect / Disconnect
+  of containers).
+- **Storage** — daemon system info, `system df` disk usage breakdown (Images,
+  Containers, Volumes, Build cache) and one-click **Reclaim space**.
+- **Run container** — form for image, name, command, environment variables,
+  port mappings, volume mounts, working directory, restart policy and
+  auto-start.
+- **Multi-daemon switcher & menu bar tray** — switch between `DOCKER_HOST`,
+  Docker CLI contexts, OrbStack, Kiri, Colima, Docker Desktop or custom
+  endpoints from the status bar without restarting; native menu bar tray with
+  quick Start/Stop controls.
+- **Appearance, language, shortcuts & settings** — Light / Dark / System theme
+  toggle, English / 简体中文 language switcher, `Cmd/Ctrl+R` refresh and `Esc`
+  back shortcuts, and persistent settings (`settings.json`).
+- **Auto-refresh & in-app updates** — 5-second auto-refresh toggle (pausing
+  while dialogs are open) and signed in-app updates via "Check for Updates…".
 
 ## Install
 
@@ -126,12 +140,15 @@ Tags with a dash, such as `v0.2.0-beta.1`, are published as prereleases and
 are skipped by in-app updates.
 
 Dockhand needs a running Docker Engine API daemon — [OrbStack](https://orbstack.dev),
-Docker Desktop, or Docker Engine on Linux. It finds the daemon in this order:
+[Kiri](https://github.com/libracoder/kiri), Docker Desktop, Colima, or Docker
+Engine on Linux. It finds the daemon in this order (and lets you switch engines
+or Docker CLI contexts from the status bar):
 
 1. `DOCKER_HOST`, when set: `unix:///path/to/docker.sock`, `tcp://host:2375`,
    or a bare socket path
 2. `~/.orbstack/run/docker.sock`, when that socket exists (macOS and Linux)
-3. `/var/run/docker.sock`, or the `npipe://./pipe/docker_engine` named pipe
+3. `~/.kiri/run/docker.sock` (and `/run/kiri/docker.sock` on Linux), when present
+4. `/var/run/docker.sock`, or the `npipe://./pipe/docker_engine` named pipe
    on Windows
 
 If the daemon is not running, the window opens anyway and shows a retryable

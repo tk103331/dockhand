@@ -1,0 +1,197 @@
+package app
+
+import (
+	"strings"
+
+	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/display"
+	"github.com/ELY-Open-Source/CrychicUI/overlay"
+	"github.com/ELY-Open-Source/CrychicUI/typography"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"dockhand/internal/docker"
+)
+
+func (a *App) discoverEndpoints() []docker.EndpointOption {
+	if a.discoverEndptsFn != nil {
+		return a.discoverEndptsFn()
+	}
+	return docker.DiscoverEndpoints()
+}
+
+func (a *App) openExternal(url string) error {
+	if a.openExternalFn != nil {
+		return a.openExternalFn(url)
+	}
+	if a.win != nil {
+		return mygo.Shell.OpenExternal(url)
+	}
+	return nil
+}
+
+func (a *App) saveDialog(opts mygo.SaveDialogOptions) (string, error) {
+	if a.saveDialogFn != nil {
+		return a.saveDialogFn(opts)
+	}
+	if a.win != nil {
+		opts.Parent = a.win
+		return mygo.Dialog.Save(opts)
+	}
+	return "", nil
+}
+
+func (a *App) openDialog(opts mygo.OpenDialogOptions) ([]string, error) {
+	if a.openDialogFn != nil {
+		return a.openDialogFn(opts)
+	}
+	if a.win != nil {
+		opts.Parent = a.win
+		return mygo.Dialog.Open(opts)
+	}
+	return nil, nil
+}
+
+// openEndpointSwitcher discovers local Docker sockets and CLI contexts and
+// opens the daemon switcher modal.
+func (a *App) openEndpointSwitcher() {
+	f := &a.endpointDlg
+	f.Options.Set(a.discoverEndpoints())
+	f.CustomHost.Set(a.Host())
+	f.Err.Set("")
+	f.Open.Set(true)
+	a.invalidate()
+}
+
+func (a *App) closeEndpointSwitcher() {
+	a.endpointDlg.Open.Set(false)
+	a.endpointDlg.Err.Set("")
+	a.invalidate()
+}
+
+// switchHost replaces the active Docker engine with one pointing at newHost,
+// stops in-flight streams, resets cached lists, and refreshes the active view.
+func (a *App) switchHost(newHost string) {
+	h := strings.TrimSpace(newHost)
+	if h == "" {
+		a.endpointDlg.Err.Set("Enter a Docker daemon endpoint (e.g. unix:///var/run/docker.sock or tcp://host:2375).")
+		a.invalidate()
+		return
+	}
+	var eng docker.Engine
+	if a.newEngineFn != nil {
+		eng = a.newEngineFn(h)
+	} else {
+		eng = docker.New(docker.Options{Host: h})
+	}
+	old := a.engine
+	a.engine = eng
+	if old != nil {
+		_ = old.Close()
+	}
+
+	resolved := h
+	if eng != nil && eng.Host() != "" {
+		resolved = eng.Host()
+	}
+	a.host.Set(resolved)
+	a.endpointDlg.Open.Set(false)
+	a.endpointDlg.Err.Set("")
+
+	// Cancel streams and clear stale data from the previous daemon.
+	a.stopDetailActivity()
+	a.stopEvents()
+	a.stopPull()
+	a.daemonState.Set(DaemonConnecting)
+	a.daemonVersion.Set("")
+	a.daemonAPI.Set("")
+	a.daemonErr.Set("")
+	a.containers.Set(nil)
+	a.containersState.Set(LoadIdle)
+	a.selectedContainers.Set(map[string]bool{})
+	a.images.Set(nil)
+	a.imagesState.Set(LoadIdle)
+	a.volumes.Set(nil)
+	a.volumesState.Set(LoadIdle)
+	a.networks.Set(nil)
+	a.networksState.Set(LoadIdle)
+	a.events.Set(nil)
+	a.eventsState.Set(LoadIdle)
+	a.storageState.Set(LoadIdle)
+
+	// Return to the parent list if a detail page for the old daemon was open.
+	switch a.page.Get() {
+	case pageDetail:
+		a.page.Set(pageContainers)
+		a.sidebarSel.Set(string(pageContainers))
+	case pageImageDetail:
+		a.page.Set(pageImages)
+		a.sidebarSel.Set(string(pageImages))
+	case pageVolumeDetail:
+		a.page.Set(pageVolumes)
+		a.sidebarSel.Set(string(pageVolumes))
+	case pageNetworkDetail:
+		a.page.Set(pageNetworks)
+		a.sidebarSel.Set(string(pageNetworks))
+	}
+
+	a.notice.Set(notice{text: "Switched Docker daemon to " + resolved + "."})
+	a.persistSettings()
+	a.RefreshStatus()
+	a.refreshPage(a.page.Get())
+	a.updateTrayMenu()
+}
+
+func (a *App) endpointDialog() {
+	f := &a.endpointDlg
+	overlay.Modal("Switch Docker daemon", f.Open, overlay.ModalOptions{OnClose: a.closeEndpointSwitcher}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(3)).Children(func() {
+			typography.Caption("Choose a discovered engine or Docker CLI context, or enter a custom endpoint.")
+			ui.Dynamic(func() {
+				opts := f.Options.Get()
+				cur := a.Host()
+				if len(opts) == 0 {
+					typography.Caption("No local Docker sockets or contexts were detected.")
+					return
+				}
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						for _, opt := range opts {
+							ep := opt
+							active := ep.Host == cur
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(6, 8), s.Radius(6), s.Background(s.Palette.Background)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+									ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+										ui.Text(ep.Name).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
+										if active {
+											display.Badge("Active", display.BadgeOptions{Variant: display.BadgeSuccess})
+										}
+									})
+									ui.Text(ep.Host).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ep.Host)
+								})
+								if !active {
+									button.Outline("Use", func() { a.switchHost(ep.Host) }).Key("ep-use:"+ep.Host).Style(s.Height(26), s.Padding(2, 10))
+								}
+							})
+						}
+					})
+				})
+			})
+
+			createField("Custom endpoint", func() {
+				ui.TextInput(f.CustomHost).Placeholder("unix:///var/run/docker.sock or tcp://host:2375").
+					OnSubmit(func() { a.switchHost(f.CustomHost.Get()) }).
+					Key("ep-custom").Label("Custom endpoint").
+					Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.Padding(8, 12))
+			})
+		})
+		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
+			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
+			button.Ghost("Cancel", a.closeEndpointSwitcher).Key("ep-cancel")
+			button.Solid("Connect", func() { a.switchHost(f.CustomHost.Get()) }).Key("ep-connect")
+		})
+	})
+}

@@ -38,6 +38,7 @@ type ContainerSpec struct {
 	Env           []string
 	WorkingDir    string
 	Ports         []PortSpec
+	Volumes       []string // Docker bind/volume specs such as "/host:/ctr" or "vol:/data:ro"
 	AutoStart     bool
 	RestartPolicy string
 }
@@ -136,6 +137,7 @@ func (c *Client) ContainerCreate(ctx context.Context, spec ContainerSpec) (Conta
 		WorkingDir: spec.WorkingDir,
 	}
 	hostCfg := &container.HostConfig{
+		Binds:           spec.Volumes,
 		PublishAllPorts: false,
 		RestartPolicy:   restartPolicy,
 	}

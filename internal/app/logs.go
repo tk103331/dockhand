@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"dockhand/internal/docker"
@@ -18,7 +19,36 @@ const (
 	logBatchLines = 200
 	// logBatchDelay flushes a partial batch after this long.
 	logBatchDelay = 80 * time.Millisecond
+
+	logLevelAll   = "All"
+	logLevelError = "Error"
+	logLevelWarn  = "Warn"
+	logLevelInfo  = "Info"
 )
+
+var logLevelOptions = []string{logLevelAll, logLevelError, logLevelWarn, logLevelInfo}
+
+// detectLogLevel classifies a raw container log line heuristically for
+// level-based filtering, matching Kiri's log filter levels.
+func detectLogLevel(line string) string {
+	low := strings.ToLower(line)
+	switch {
+	case strings.Contains(low, "error") || strings.Contains(low, "fatal") || strings.Contains(low, "panic") || strings.Contains(low, "err=") || strings.Contains(low, "[err]"):
+		return logLevelError
+	case strings.Contains(low, "warn") || strings.Contains(low, "wrn"):
+		return logLevelWarn
+	default:
+		return logLevelInfo
+	}
+}
+
+// clearLogs empties the log buffer while keeping any live stream active.
+func (a *App) clearLogs() {
+	d := &a.detail
+	d.LogsBase.Set(d.LogsBase.Get() + len(d.Logs.Get()))
+	d.Logs.Set(nil)
+	a.invalidate()
+}
 
 // stopLogs cancels the active log stream, if any. The lines already shown
 // stay. Call it on the UI thread.
@@ -110,9 +140,10 @@ func (a *App) loadLogs() {
 		tail = defaultLogTail
 	}
 	tty := d.Tty.Get()
+	timestamps := d.LogsTimestamps.Get()
 
 	a.runAsync(func() {
-		rc, err := engine.Logs(ctx, id, docker.LogOptions{Follow: follow, Tail: tail})
+		rc, err := engine.Logs(ctx, id, docker.LogOptions{Follow: follow, Tail: tail, Timestamps: timestamps})
 		if err != nil {
 			cancel()
 			a.post(func() {

@@ -13,6 +13,10 @@ const (
 	SystemSocket = "/var/run/docker.sock"
 	// orbstackSocket is OrbStack's daemon socket relative to the home directory.
 	orbstackSocket = ".orbstack/run/docker.sock"
+	// kiriUserSocket is Kiri's per-user daemon socket relative to the home directory.
+	kiriUserSocket = ".kiri/run/docker.sock"
+	// kiriSystemSocket is Kiri's packaged daemon socket on Linux.
+	kiriSystemSocket = "/run/kiri/docker.sock"
 	// windowsPipe is Docker's default named pipe endpoint on Windows.
 	windowsPipe = "npipe:////./pipe/docker_engine"
 )
@@ -21,7 +25,8 @@ const (
 //
 //  1. DOCKER_HOST when set (a bare socket path is taken as unix://).
 //  2. ~/.orbstack/run/docker.sock when that socket exists (not on Windows).
-//  3. The platform default: /var/run/docker.sock, or the named pipe on
+//  3. ~/.kiri/run/docker.sock (or /run/kiri/docker.sock on Linux) when present.
+//  4. The platform default: /var/run/docker.sock, or the named pipe on
 //     Windows.
 func ResolveHost() string {
 	return resolveHost(runtime.GOOS, os.Getenv, os.UserHomeDir, os.Stat)
@@ -36,9 +41,16 @@ func resolveHost(goos string, getenv func(string) string, homeDir func() (string
 		return windowsPipe
 	}
 	if home, err := homeDir(); err == nil && home != "" {
-		p := filepath.Join(home, orbstackSocket)
-		if fi, err := stat(p); err == nil && !fi.IsDir() {
-			return unixHost(p)
+		for _, rel := range []string{orbstackSocket, kiriUserSocket} {
+			p := filepath.Join(home, rel)
+			if fi, err := stat(p); err == nil && !fi.IsDir() {
+				return unixHost(p)
+			}
+		}
+	}
+	if goos == "linux" {
+		if fi, err := stat(kiriSystemSocket); err == nil && !fi.IsDir() {
+			return unixHost(kiriSystemSocket)
 		}
 	}
 	return unixHost(SystemSocket)

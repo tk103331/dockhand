@@ -11,6 +11,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/api/types/volume"
 
@@ -27,12 +28,38 @@ type fakeEngine struct {
 	stop         func(ctx context.Context, id string, timeout *int) error
 	restart      func(ctx context.Context, id string, timeout *int) error
 	remove       func(ctx context.Context, id string, opts docker.RemoveOptions) error
+	pause        func(ctx context.Context, id string) error
+	unpause      func(ctx context.Context, id string) error
+	rename       func(ctx context.Context, id, newName string) error
+	pruneCtrs    func(ctx context.Context) (docker.PruneResult, error)
+	copyFromCtr  func(ctx context.Context, id, path string) (io.ReadCloser, error)
+	copyToCtr    func(ctx context.Context, id, dstDir string, content io.Reader) error
+	ctrTop       func(ctx context.Context, id string) (docker.ContainerTopResult, error)
+	ctrDiff      func(ctx context.Context, id string) ([]container.FilesystemChange, error)
+	ctrCommit    func(ctx context.Context, id, ref, comment string) (string, error)
+	ctrUpdate    func(ctx context.Context, id string, spec docker.ContainerUpdateSpec) error
 	logs         func(ctx context.Context, id string, opts docker.LogOptions) (io.ReadCloser, error)
 	listImages   func(ctx context.Context, all bool) ([]image.Summary, error)
+	imageInspect func(ctx context.Context, id string) (image.InspectResponse, error)
+	imageHistory func(ctx context.Context, id string) ([]image.HistoryResponseItem, error)
+	imageSearch  func(ctx context.Context, term string, limit int) ([]registry.SearchResult, error)
+	imageTag     func(ctx context.Context, source, target string) error
+	imageSave    func(ctx context.Context, refs []string) (io.ReadCloser, error)
+	imageLoad    func(ctx context.Context, input io.Reader) (string, error)
 	listVolumes  func(ctx context.Context) ([]volume.Volume, error)
+	createVolume func(ctx context.Context, name, driver string) (volume.Volume, error)
+	pruneVolumes func(ctx context.Context) (docker.PruneResult, error)
 	listNetworks func(ctx context.Context) ([]network.Summary, error)
+	inspectNet   func(ctx context.Context, id string) (network.Inspect, error)
+	createNet    func(ctx context.Context, spec docker.NetworkCreateSpec) (string, error)
+	removeNet    func(ctx context.Context, id string) error
+	pruneNets    func(ctx context.Context) (docker.PruneResult, error)
+	netConnect   func(ctx context.Context, networkID, containerID string) error
+	netDisconn   func(ctx context.Context, networkID, containerID string, force bool) error
 	ping         func(ctx context.Context) (docker.PingInfo, error)
 	info         func(ctx context.Context) (system.Info, error)
+	diskUsage    func(ctx context.Context) (docker.DiskUsageSummary, error)
+	pruneBuild   func(ctx context.Context) (docker.PruneResult, error)
 	removeImage  func(ctx context.Context, id string, opts docker.ImageRemoveOptions) error
 	pruneImages  func(ctx context.Context) (docker.PruneResult, error)
 	removeVolume func(ctx context.Context, name string, force bool) error
@@ -89,6 +116,66 @@ func (f *fakeEngine) Remove(ctx context.Context, id string, opts docker.RemoveOp
 	}
 	return nil
 }
+func (f *fakeEngine) Pause(ctx context.Context, id string) error {
+	if f.pause != nil {
+		return f.pause(ctx, id)
+	}
+	return nil
+}
+func (f *fakeEngine) Unpause(ctx context.Context, id string) error {
+	if f.unpause != nil {
+		return f.unpause(ctx, id)
+	}
+	return nil
+}
+func (f *fakeEngine) Rename(ctx context.Context, id, newName string) error {
+	if f.rename != nil {
+		return f.rename(ctx, id, newName)
+	}
+	return nil
+}
+func (f *fakeEngine) PruneContainers(ctx context.Context) (docker.PruneResult, error) {
+	if f.pruneCtrs != nil {
+		return f.pruneCtrs(ctx)
+	}
+	return docker.PruneResult{}, nil
+}
+func (f *fakeEngine) CopyFromContainer(ctx context.Context, id, path string) (io.ReadCloser, error) {
+	if f.copyFromCtr != nil {
+		return f.copyFromCtr(ctx, id, path)
+	}
+	return nil, &docker.Error{Op: "CopyFromContainer", Kind: docker.KindNotFound, Message: "not found"}
+}
+func (f *fakeEngine) CopyToContainer(ctx context.Context, id, dstDir string, content io.Reader) error {
+	if f.copyToCtr != nil {
+		return f.copyToCtr(ctx, id, dstDir, content)
+	}
+	return nil
+}
+func (f *fakeEngine) ContainerTop(ctx context.Context, id string) (docker.ContainerTopResult, error) {
+	if f.ctrTop != nil {
+		return f.ctrTop(ctx, id)
+	}
+	return docker.ContainerTopResult{}, nil
+}
+func (f *fakeEngine) ContainerDiff(ctx context.Context, id string) ([]container.FilesystemChange, error) {
+	if f.ctrDiff != nil {
+		return f.ctrDiff(ctx, id)
+	}
+	return nil, nil
+}
+func (f *fakeEngine) ContainerCommit(ctx context.Context, id, ref, comment string) (string, error) {
+	if f.ctrCommit != nil {
+		return f.ctrCommit(ctx, id, ref, comment)
+	}
+	return "sha256:commit", nil
+}
+func (f *fakeEngine) ContainerUpdate(ctx context.Context, id string, spec docker.ContainerUpdateSpec) error {
+	if f.ctrUpdate != nil {
+		return f.ctrUpdate(ctx, id, spec)
+	}
+	return nil
+}
 func (f *fakeEngine) Logs(ctx context.Context, id string, opts docker.LogOptions) (io.ReadCloser, error) {
 	if f.logs != nil {
 		return f.logs(ctx, id, opts)
@@ -101,11 +188,59 @@ func (f *fakeEngine) ListImages(ctx context.Context, all bool) ([]image.Summary,
 	}
 	return nil, nil
 }
+func (f *fakeEngine) ImageInspect(ctx context.Context, id string) (image.InspectResponse, error) {
+	if f.imageInspect != nil {
+		return f.imageInspect(ctx, id)
+	}
+	return image.InspectResponse{}, nil
+}
+func (f *fakeEngine) ImageHistory(ctx context.Context, id string) ([]image.HistoryResponseItem, error) {
+	if f.imageHistory != nil {
+		return f.imageHistory(ctx, id)
+	}
+	return nil, nil
+}
+func (f *fakeEngine) ImageSearch(ctx context.Context, term string, limit int) ([]registry.SearchResult, error) {
+	if f.imageSearch != nil {
+		return f.imageSearch(ctx, term, limit)
+	}
+	return nil, nil
+}
+func (f *fakeEngine) ImageTag(ctx context.Context, source, target string) error {
+	if f.imageTag != nil {
+		return f.imageTag(ctx, source, target)
+	}
+	return nil
+}
+func (f *fakeEngine) ImageSave(ctx context.Context, refs []string) (io.ReadCloser, error) {
+	if f.imageSave != nil {
+		return f.imageSave(ctx, refs)
+	}
+	return io.NopCloser(strings.NewReader("tar")), nil
+}
+func (f *fakeEngine) ImageLoad(ctx context.Context, input io.Reader) (string, error) {
+	if f.imageLoad != nil {
+		return f.imageLoad(ctx, input)
+	}
+	return "Loaded image", nil
+}
 func (f *fakeEngine) ListVolumes(ctx context.Context) ([]volume.Volume, error) {
 	if f.listVolumes != nil {
 		return f.listVolumes(ctx)
 	}
 	return nil, nil
+}
+func (f *fakeEngine) CreateVolume(ctx context.Context, name, driver string) (volume.Volume, error) {
+	if f.createVolume != nil {
+		return f.createVolume(ctx, name, driver)
+	}
+	return volume.Volume{Name: name, Driver: driver}, nil
+}
+func (f *fakeEngine) PruneVolumes(ctx context.Context) (docker.PruneResult, error) {
+	if f.pruneVolumes != nil {
+		return f.pruneVolumes(ctx)
+	}
+	return docker.PruneResult{}, nil
 }
 func (f *fakeEngine) ListNetworks(ctx context.Context) ([]network.Summary, error) {
 	if f.listNetworks != nil {
@@ -113,11 +248,59 @@ func (f *fakeEngine) ListNetworks(ctx context.Context) ([]network.Summary, error
 	}
 	return nil, nil
 }
+func (f *fakeEngine) InspectNetwork(ctx context.Context, id string) (network.Inspect, error) {
+	if f.inspectNet != nil {
+		return f.inspectNet(ctx, id)
+	}
+	return network.Inspect{}, nil
+}
+func (f *fakeEngine) CreateNetwork(ctx context.Context, spec docker.NetworkCreateSpec) (string, error) {
+	if f.createNet != nil {
+		return f.createNet(ctx, spec)
+	}
+	return "net-created", nil
+}
+func (f *fakeEngine) RemoveNetwork(ctx context.Context, id string) error {
+	if f.removeNet != nil {
+		return f.removeNet(ctx, id)
+	}
+	return nil
+}
+func (f *fakeEngine) PruneNetworks(ctx context.Context) (docker.PruneResult, error) {
+	if f.pruneNets != nil {
+		return f.pruneNets(ctx)
+	}
+	return docker.PruneResult{}, nil
+}
+func (f *fakeEngine) NetworkConnect(ctx context.Context, networkID, containerID string) error {
+	if f.netConnect != nil {
+		return f.netConnect(ctx, networkID, containerID)
+	}
+	return nil
+}
+func (f *fakeEngine) NetworkDisconnect(ctx context.Context, networkID, containerID string, force bool) error {
+	if f.netDisconn != nil {
+		return f.netDisconn(ctx, networkID, containerID, force)
+	}
+	return nil
+}
 func (f *fakeEngine) Info(ctx context.Context) (system.Info, error) {
 	if f.info != nil {
 		return f.info(ctx)
 	}
 	return system.Info{}, nil
+}
+func (f *fakeEngine) DiskUsage(ctx context.Context) (docker.DiskUsageSummary, error) {
+	if f.diskUsage != nil {
+		return f.diskUsage(ctx)
+	}
+	return docker.DiskUsageSummary{}, nil
+}
+func (f *fakeEngine) PruneBuildCache(ctx context.Context) (docker.PruneResult, error) {
+	if f.pruneBuild != nil {
+		return f.pruneBuild(ctx)
+	}
+	return docker.PruneResult{}, nil
 }
 func (f *fakeEngine) RemoveImage(ctx context.Context, id string, opts docker.ImageRemoveOptions) error {
 	if f.removeImage != nil {

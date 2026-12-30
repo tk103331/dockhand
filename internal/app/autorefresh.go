@@ -56,11 +56,11 @@ func (a *App) autoRefreshTick() {
 	if a.closed || !a.autoRefresh.Get() || a.engine == nil {
 		return
 	}
-	if a.confirm.Get() != nil || a.create.Open.Get() {
+	if a.confirm.Get() != nil || a.create.Open.Get() || a.rename.Open.Get() || a.volCreate.Open.Get() || a.netCreate.Open.Get() || a.commit.Open.Get() || a.update.Open.Get() || a.imgTag.Open.Get() || a.endpointDlg.Open.Get() {
 		return
 	}
 	switch a.page.Get() {
-	case pageContainers:
+	case pageContainers, pageCompose:
 		a.refreshContainers(true)
 	case pageImages:
 		a.refreshImages(true)

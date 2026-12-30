@@ -1,8 +1,11 @@
 package docker
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -214,4 +217,197 @@ func TestLiveContainerCreateAndRemove(t *testing.T) {
 		t.Fatalf("created container env = %v", ins.Config.Env)
 	}
 	t.Logf("created %s image=%s id=%s, removing", name, image, id[:12])
+}
+
+// TestLiveV020Features exercises the v0.2.0 Engine additions end-to-end against
+// the local Docker daemon (endpoint discovery, DiskUsage, ImageInspect/History,
+// Volume/Network create+connect+disconnect, Container Top/Diff/Upload/Download,
+// Pause/Unpause/Rename/Update, Commit/Tag/Save). Skipped unless DOCKHAND_LIVE=1.
+func TestLiveV020Features(t *testing.T) {
+	if os.Getenv("DOCKHAND_LIVE") != "1" {
+		t.Skip("set DOCKHAND_LIVE=1 to test against the local Docker daemon")
+	}
+	eps := DiscoverEndpoints()
+	if len(eps) == 0 {
+		t.Fatal("DiscoverEndpoints returned no endpoints")
+	}
+	for _, ep := range eps {
+		t.Logf("endpoint: %s (%s) -> %s", ep.Name, ep.Source, ep.Host)
+	}
+
+	c := New(Options{})
+	defer func() { _ = c.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	du, err := c.DiskUsage(ctx)
+	if err != nil {
+		t.Fatalf("DiskUsage: %v", err)
+	}
+	t.Logf("disk usage: images=%d(%dB) containers=%d(%dB) volumes=%d(%dB) buildCache=%d(%dB)",
+		du.Images.TotalCount, du.Images.TotalSize,
+		du.Containers.TotalCount, du.Containers.TotalSize,
+		du.Volumes.TotalCount, du.Volumes.TotalSize,
+		du.BuildCache.TotalCount, du.BuildCache.TotalSize)
+
+	imgs, err := c.ListImages(ctx, false)
+	if err != nil {
+		t.Fatalf("ListImages: %v", err)
+	}
+	testImg := ""
+	for _, im := range imgs {
+		for _, rt := range im.RepoTags {
+			if strings.Contains(rt, "alpine") || strings.Contains(rt, "redis") {
+				testImg = rt
+				break
+			}
+		}
+		if testImg != "" {
+			break
+		}
+	}
+	if testImg == "" {
+		t.Skip("no local alpine/redis image available")
+	}
+
+	insImg, err := c.ImageInspect(ctx, testImg)
+	if err != nil {
+		t.Fatalf("ImageInspect(%s): %v", testImg, err)
+	}
+	hist, err := c.ImageHistory(ctx, testImg)
+	if err != nil {
+		t.Fatalf("ImageHistory(%s): %v", testImg, err)
+	}
+	t.Logf("image %s: %s/%s layers=%d", testImg, insImg.Os, insImg.Architecture, len(hist))
+
+	suffix := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	vol, err := c.CreateVolume(ctx, "dockhand-live-vol-"+suffix, "local")
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	defer func() { _ = c.RemoveVolume(context.Background(), vol.Name, true) }()
+
+	netID, err := c.CreateNetwork(ctx, NetworkCreateSpec{Name: "dockhand-live-net-" + suffix, Driver: "bridge"})
+	if err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+	defer func() { _ = c.RemoveNetwork(context.Background(), netID) }()
+
+	res, err := c.ContainerCreate(ctx, ContainerSpec{
+		Image:         testImg,
+		Name:          "dockhand-live-v020-" + suffix,
+		Command:       []string{"sh", "-c", "sleep 60"},
+		WorkingDir:    "/tmp",
+		Volumes:       []string{vol.Name + ":/mnt/test"},
+		RestartPolicy: "no",
+		AutoStart:     true,
+	})
+	if err != nil {
+		t.Fatalf("ContainerCreate: %v", err)
+	}
+	if res.StartErr != nil {
+		t.Fatalf("ContainerStart: %v", res.StartErr)
+	}
+	defer func() { _ = c.Remove(context.Background(), res.ID, RemoveOptions{Force: true}) }()
+
+	if err := c.NetworkConnect(ctx, netID, res.ID); err != nil {
+		t.Fatalf("NetworkConnect: %v", err)
+	}
+	netIns, err := c.InspectNetwork(ctx, netID)
+	if err != nil {
+		t.Fatalf("InspectNetwork: %v", err)
+	}
+	if _, ok := netIns.Containers[res.ID]; !ok {
+		t.Fatalf("container %s missing from network %s", res.ID, netID)
+	}
+	if err := c.NetworkDisconnect(ctx, netID, res.ID, false); err != nil {
+		t.Fatalf("NetworkDisconnect: %v", err)
+	}
+
+	top, err := c.ContainerTop(ctx, res.ID)
+	if err != nil || len(top.Processes) == 0 {
+		t.Fatalf("ContainerTop: %+v, %v", top, err)
+	}
+	t.Logf("ContainerTop: titles=%v procs=%d", top.Titles, len(top.Processes))
+
+	// Upload a file via CopyToContainer and read it back via CopyFromContainer.
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	payload := []byte("dockhand v0.2.0 live test\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "verify.txt", Mode: 0o644, Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write(payload)
+	_ = tw.Close()
+	if err := c.CopyToContainer(ctx, res.ID, "/tmp", &tarBuf); err != nil {
+		t.Fatalf("CopyToContainer: %v", err)
+	}
+	rc, err := c.CopyFromContainer(ctx, res.ID, "/tmp/verify.txt")
+	if err != nil {
+		t.Fatalf("CopyFromContainer: %v", err)
+	}
+	tr := tar.NewReader(rc)
+	if _, err := tr.Next(); err != nil {
+		_ = rc.Close()
+		t.Fatalf("tar.Next: %v", err)
+	}
+	got, err := io.ReadAll(tr)
+	_ = rc.Close()
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("file roundtrip = %q, err=%v", string(got), err)
+	}
+
+	diff, err := c.ContainerDiff(ctx, res.ID)
+	if err != nil {
+		t.Fatalf("ContainerDiff: %v", err)
+	}
+	t.Logf("ContainerDiff: %d changes", len(diff))
+
+	if err := c.Pause(ctx, res.ID); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	if err := c.Unpause(ctx, res.ID); err != nil {
+		t.Fatalf("Unpause: %v", err)
+	}
+	renamed := "dockhand-live-renamed-" + suffix
+	if err := c.Rename(ctx, res.ID, renamed); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if err := c.ContainerUpdate(ctx, res.ID, ContainerUpdateSpec{
+		MemoryBytes:   128 * 1024 * 1024,
+		RestartPolicy: "unless-stopped",
+	}); err != nil {
+		t.Fatalf("ContainerUpdate: %v", err)
+	}
+	insCtr, err := c.Inspect(ctx, res.ID)
+	if err != nil {
+		t.Fatalf("Inspect after update: %v", err)
+	}
+	if strings.TrimPrefix(insCtr.Name, "/") != renamed || insCtr.HostConfig.Memory != 128*1024*1024 || string(insCtr.HostConfig.RestartPolicy.Name) != "unless-stopped" {
+		t.Fatalf("unexpected container after rename/update: name=%q mem=%d rp=%v", insCtr.Name, insCtr.HostConfig.Memory, insCtr.HostConfig.RestartPolicy)
+	}
+
+	snapRef := "dockhand-live-snap:" + suffix
+	tagRef := snapRef + "-tag"
+	snapID, err := c.ContainerCommit(ctx, res.ID, snapRef, "v0.2.0 live verify")
+	if err != nil {
+		t.Fatalf("ContainerCommit: %v", err)
+	}
+	defer func() {
+		_ = c.RemoveImage(context.Background(), tagRef, ImageRemoveOptions{Force: true})
+		_ = c.RemoveImage(context.Background(), snapRef, ImageRemoveOptions{Force: true})
+	}()
+	if err := c.ImageTag(ctx, snapRef, tagRef); err != nil {
+		t.Fatalf("ImageTag: %v", err)
+	}
+	saveRC, err := c.ImageSave(ctx, []string{tagRef})
+	if err != nil {
+		t.Fatalf("ImageSave: %v", err)
+	}
+	savedBytes, err := io.Copy(io.Discard, saveRC)
+	_ = saveRC.Close()
+	if err != nil || savedBytes == 0 {
+		t.Fatalf("ImageSave stream: bytes=%d err=%v", savedBytes, err)
+	}
+	t.Logf("commit=%s tagged=%s saved=%dB", snapID[:19], tagRef, savedBytes)
 }

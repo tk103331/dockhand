@@ -17,32 +17,37 @@ func (f fakeFileInfo) IsDir() bool { return f.dir }
 func TestResolveHost(t *testing.T) {
 	const home = "/Users/ada"
 	const orbPath = home + "/.orbstack/run/docker.sock"
+	const kiriPath = home + "/.kiri/run/docker.sock"
 	cases := []struct {
 		name       string
+		goos       string
 		dockerHost string
-		orbstack   os.FileInfo
-		statErr    error
+		files      map[string]os.FileInfo
 		want       string
 	}{
-		{"DOCKER_HOST tcp wins", "tcp://10.0.0.5:2375", fakeFileInfo{}, nil, "tcp://10.0.0.5:2375"},
-		{"DOCKER_HOST unix wins", "unix:///tmp/custom.sock", nil, os.ErrNotExist, "unix:///tmp/custom.sock"},
-		{"DOCKER_HOST bare path", "/tmp/custom.sock", nil, os.ErrNotExist, "unix:///tmp/custom.sock"},
-		{"DOCKER_HOST trims spaces", "  unix:///tmp/x.sock  ", nil, os.ErrNotExist, "unix:///tmp/x.sock"},
-		{"orbstack socket when present", "", fakeFileInfo{}, nil, "unix://" + orbPath},
-		{"orbstack missing falls back", "", nil, os.ErrNotExist, "unix:///var/run/docker.sock"},
-		{"orbstack directory ignored", "", fakeFileInfo{dir: true}, nil, "unix:///var/run/docker.sock"},
+		{"DOCKER_HOST tcp wins", "darwin", "tcp://10.0.0.5:2375", map[string]os.FileInfo{orbPath: fakeFileInfo{}}, "tcp://10.0.0.5:2375"},
+		{"DOCKER_HOST unix wins", "darwin", "unix:///tmp/custom.sock", nil, "unix:///tmp/custom.sock"},
+		{"DOCKER_HOST bare path", "darwin", "/tmp/custom.sock", nil, "unix:///tmp/custom.sock"},
+		{"DOCKER_HOST trims spaces", "darwin", "  unix:///tmp/x.sock  ", nil, "unix:///tmp/x.sock"},
+		{"orbstack socket when present", "darwin", "", map[string]os.FileInfo{orbPath: fakeFileInfo{}}, "unix://" + orbPath},
+		{"kiri user socket when present", "darwin", "", map[string]os.FileInfo{kiriPath: fakeFileInfo{}}, "unix://" + kiriPath},
+		{"orbstack wins over kiri", "darwin", "", map[string]os.FileInfo{orbPath: fakeFileInfo{}, kiriPath: fakeFileInfo{}}, "unix://" + orbPath},
+		{"kiri system socket on linux", "linux", "", map[string]os.FileInfo{kiriSystemSocket: fakeFileInfo{}}, "unix://" + kiriSystemSocket},
+		{"kiri user socket wins over system on linux", "linux", "", map[string]os.FileInfo{kiriPath: fakeFileInfo{}, kiriSystemSocket: fakeFileInfo{}}, "unix://" + kiriPath},
+		{"sockets missing fall back", "darwin", "", nil, "unix:///var/run/docker.sock"},
+		{"socket directory ignored", "darwin", "", map[string]os.FileInfo{orbPath: fakeFileInfo{dir: true}, kiriPath: fakeFileInfo{dir: true}}, "unix:///var/run/docker.sock"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := resolveHost(
-				"darwin",
+				tc.goos,
 				func(string) string { return tc.dockerHost },
 				func() (string, error) { return home, nil },
 				func(p string) (os.FileInfo, error) {
-					if p != orbPath {
-						t.Fatalf("stat(%q), want %q", p, orbPath)
+					if fi, ok := tc.files[p]; ok {
+						return fi, nil
 					}
-					return tc.orbstack, tc.statErr
+					return nil, os.ErrNotExist
 				},
 			)
 			if got != tc.want {

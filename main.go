@@ -16,7 +16,7 @@ import (
 
 // version is the app version, matching mygo.json. Release builds may
 // override it with -ldflags "-X main.version=...".
-var version = "0.1.0"
+var version = "0.2.0"
 
 //go:embed resources/icon.png
 var appIcon []byte
@@ -31,14 +31,18 @@ func main() {
 	mygo.Use(updater.Plugin)
 	mygo.App.SetMenu(appMenu())
 
-	engine := docker.New(docker.Options{})
+	settingsPath := app.DefaultSettingsPath()
+	saved := app.LoadSettings(settingsPath)
+
+	engine := docker.New(docker.Options{Host: saved.Host})
 	defer func() { _ = engine.Close() }()
 
 	a := app.New(app.Options{
-		Engine:    engine,
-		Version:   version,
-		Icon:      appIcon,
-		RuntimeOS: runtime.GOOS,
+		Engine:       engine,
+		Version:      version,
+		Icon:         appIcon,
+		RuntimeOS:    runtime.GOOS,
+		SettingsPath: settingsPath,
 	})
 	mygo.App.WhenReady(func() {
 		a.OpenWindow()
