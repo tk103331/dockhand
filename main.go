@@ -8,6 +8,7 @@ import (
 	"runtime"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 
 	"dockhand/internal/app"
 	"dockhand/internal/docker"
@@ -21,6 +22,15 @@ var version = "0.1.0"
 var appIcon []byte
 
 func main() {
+	mygo.App.SetName("Dockhand")
+	mygo.App.SetVersion(version)
+
+	// The updater plugin checks for signed releases in the background and
+	// draws the "A new version is available" window in native UI. It reads
+	// updates.publicKey and updates.github from mygo.json at build time.
+	mygo.Use(updater.Plugin)
+	mygo.App.SetMenu(appMenu())
+
 	engine := docker.New(docker.Options{})
 	defer func() { _ = engine.Close() }()
 
@@ -30,8 +40,6 @@ func main() {
 		Icon:      appIcon,
 		RuntimeOS: runtime.GOOS,
 	})
-	mygo.App.SetName("Dockhand")
-	mygo.App.SetVersion(version)
 	mygo.App.WhenReady(func() {
 		a.OpenWindow()
 	})
@@ -40,4 +48,20 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// appMenu is the menu bar: About and Check for Updates… in the app menu, and
+// the Edit and Window menus MyGo's default menu has. SetMenu replaces the
+// default, so list them again.
+func appMenu() *mygo.Menu {
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{Label: "Dockhand", Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleAbout},
+			updater.MenuItem(),
+			mygo.Separator(),
+			{Role: mygo.RoleQuit},
+		}},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleWindowMenu},
+	})
 }

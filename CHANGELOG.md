@@ -8,8 +8,9 @@ the current version is included in the release notes of updates built with
 
 ### Foundation
 
-- **Native MyGO scaffold**: single pure-Go binary with no cgo and no WebView,
-  using MyGo's native `ui` package (GPU-drawn), pinned to MyGO v0.11.1.
+- **Native MyGo scaffold**: single pure-Go binary with no cgo and no WebView,
+  using MyGo's native `ui` package (GPU-drawn), pinned to MyGo v1.0.0-beta.15
+  with CrychicUI v1.1.1 for widgets.
 - **Docker engine layer** (`internal/docker`): `Engine` interface over the
   moby/moby client v0.6.4 / API v1.57.1 covering ping, container listing,
   inspect, start, stop, restart, remove, log streaming, images, volumes,
@@ -44,3 +45,16 @@ the current version is included in the release notes of updates built with
   version negotiation and every operation against an in-process fake daemon,
   plus `ui.NewTester` tests for every view — loading, populated, empty,
   error, actions, log streaming and navigation — no Docker daemon required.
+
+### Distribution and maintenance
+
+- **Release workflow**: `.github/workflows/release.yml` builds macOS, Windows
+  and Linux packages on a `v*` tag, creates the GitHub release (a prerelease
+  for tags with a dash), and uploads signed update manifests when
+  `MYGO_UPDATER_PRIVATE_KEY` is set.
+- **In-app updates**: the MyGo updater plugin runs in `main.go` with "Check
+  for Updates…" in the app menu, so a released version replaces the installed
+  app in place.
+- **MyGo upgrades**: `scripts/upgrade-mygo.sh` bumps MyGo and runs the CI
+  checks, reporting when CrychicUI blocks the new version; Dependabot
+  proposes the bump weekly.
