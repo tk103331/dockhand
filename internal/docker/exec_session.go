@@ -13,6 +13,9 @@ import (
 
 // ExecSession is a raw Docker TTY. Drain output before Wait. Close is
 // idempotent, stops the remote session and may perform Docker requests.
+// Read, Write and Resize may be called concurrently from different
+// goroutines (a terminal reads while the window writes keys and resizes);
+// call Wait after the output is drained, not while reading.
 type ExecSession interface {
 	io.ReadWriteCloser
 	Resize(cols, rows int) error
@@ -25,6 +28,7 @@ type execSession struct {
 	container, id, marker string
 	attach                client.ExecAttachResult
 	stop                  func() bool
+	waitTimeout           time.Duration
 	once                  sync.Once
 	done                  chan struct{}
 	code                  int
@@ -32,6 +36,23 @@ type execSession struct {
 }
 
 const interactiveOp = "ExecInteractive"
+
+const (
+	// execCloseGrace bounds the first exit poll after a session is closed,
+	// before Dockhand signals the session's processes.
+	execCloseGrace = 350 * time.Millisecond
+	// execCleanupTimeout bounds the inspect and stop requests that clean up
+	// a session that ignored the terminal's EOF.
+	execCleanupTimeout = 3 * time.Second
+	// execKillWaitTimeout bounds the exit poll after the stop request. It is
+	// separate from execCleanupTimeout so a slow cleanup cannot eat the wait
+	// and leave the process alive.
+	execKillWaitTimeout = 2 * time.Second
+	// execWaitTimeout bounds Wait's exit poll once the output stream has
+	// ended, so a daemon that keeps reporting Running cannot leave the UI
+	// waiting forever for an exit code it will never report.
+	execWaitTimeout = 5 * time.Second
+)
 
 func (c *Client) ExecInteractive(ctx context.Context, containerID string, cmd []string) (ExecSession, error) {
 	ctx, cancel, e := c.prepareID(ctx, interactiveOp, containerID, 0)
@@ -49,7 +70,7 @@ func (c *Client) ExecInteractive(ctx context.Context, containerID string, cmd []
 	marker := "DOCKHAND_SESSION=" + rand.Text()
 	create, err := c.cli.ExecCreate(start, containerID, client.ExecCreateOptions{
 		TTY: true, ConsoleSize: size, AttachStdin: true, AttachStdout: true, AttachStderr: true,
-		Cmd: cmd, Env: []string{marker, "TERM=xterm-256color"},
+		Cmd: cmd, Env: []string{marker, "TERM=xterm-256color", "COLORTERM=truecolor"},
 	})
 	if err != nil {
 		return nil, c.wrap(interactiveOp, err)
@@ -58,13 +79,12 @@ func (c *Client) ExecInteractive(ctx context.Context, containerID string, cmd []
 		return nil, &Error{Op: interactiveOp, Kind: KindUnknown, Host: c.host, Message: "The Docker daemon did not return an exec ID."}
 	}
 	// Attach also starts the exec. If cancellation races the HTTP upgrade,
-	// Docker may have started the process without returning a connection.
-	s := &execSession{client: c, ctx: ctx, container: containerID, id: create.ID, marker: marker, done: make(chan struct{})}
+	// Docker may have started the process without returning a connection, so
+	// clean up after any attach failure: the process outlives the socket.
+	s := &execSession{client: c, ctx: ctx, container: containerID, id: create.ID, marker: marker, waitTimeout: execWaitTimeout, done: make(chan struct{})}
 	s.attach, err = c.cli.ExecAttach(start, s.id, client.ExecAttachOptions{TTY: true, ConsoleSize: size})
 	if err != nil {
-		if start.Err() != nil {
-			s.shutdown()
-		}
+		s.shutdown()
 		return nil, c.wrap(interactiveOp, err)
 	}
 	s.stop = context.AfterFunc(ctx, s.shutdown)
@@ -90,8 +110,17 @@ func (s *execSession) Wait() (int, error) {
 		// MyGo closes Conn before signaling terminal completion.
 		return s.code, s.err
 	default:
-		return s.client.waitExec(s.ctx, interactiveOp, s.id)
 	}
+	// The TTY can end before the process exits. Bound the exit poll: the
+	// session's own context has no deadline, and a daemon that keeps
+	// reporting Running would otherwise never give the UI an exit.
+	timeout := s.waitTimeout
+	if timeout <= 0 {
+		timeout = execWaitTimeout
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
+	defer cancel()
+	return s.client.waitExec(ctx, interactiveOp, s.id)
 }
 
 func (s *execSession) Close() error {
@@ -110,7 +139,7 @@ func (s *execSession) shutdown() {
 			_, _ = conn.Write([]byte{4})
 			defer s.attach.Close()
 		}
-		grace, stop := context.WithTimeout(context.Background(), 350*time.Millisecond)
+		grace, stop := context.WithTimeout(context.Background(), execCloseGrace)
 		s.code, s.err = s.client.waitExec(grace, interactiveOp, s.id)
 		stop()
 		if KindOf(s.err) != KindTimeout {
@@ -119,7 +148,9 @@ func (s *execSession) shutdown() {
 
 		// ExecInspect's PID belongs to the daemon's namespace. Only signal
 		// processes carrying this exec's unique marker inside the container.
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		// The cleanup budget covers the inspect and stop requests only; the
+		// wait for the process to die gets its own fresh deadline.
+		ctx, cancel := context.WithTimeout(context.Background(), execCleanupTimeout)
 		defer cancel()
 		ins, err := s.client.inspectExec(ctx, interactiveOp, s.id)
 		if err != nil {
@@ -135,7 +166,9 @@ func (s *execSession) shutdown() {
 			s.err = err
 			return
 		}
-		s.code, s.err = s.client.waitExec(ctx, interactiveOp, s.id)
+		deadline, stopWait := context.WithTimeout(context.Background(), execKillWaitTimeout)
+		defer stopWait()
+		s.code, s.err = s.client.waitExec(deadline, interactiveOp, s.id)
 	})
 }
 

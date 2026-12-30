@@ -24,9 +24,12 @@ the current version is included in the release notes of updates built with
   filter box; Start, Stop, Restart and Remove (confirmation required);
   Refresh; empty state; unreachable-daemon state with the resolved socket
   path and Retry.
-- **Container detail**: inspect summary (ID, image, created, state, ports,
-  environment count, mounts) and a log viewer streaming the last N lines and
-  following, with Stop following / Follow, reload and retry.
+- **Container detail tabs**: Overview shows the inspect summary (ID, image,
+  created, state, ports, environment count, mounts); Logs streams the last N
+  lines with Stop following / Follow, reload and retry; Stats shows live CPU,
+  memory, network, PID and block I/O usage with a CPU history chart; Shell
+  opens an interactive Docker TTY (`/bin/sh`, retried once with `sh`) and
+  closes on tab change, with cleanup of leftover processes by session marker.
 - **Images view**: repository, tag, ID, size, created; filter; Remove with
   confirmation; Prune dangling images.
 - **Volumes and Networks views**: volumes with name, driver, size when

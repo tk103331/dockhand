@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
@@ -12,6 +15,47 @@ import (
 
 	"dockhand/internal/docker"
 )
+
+// shellRetryWindow is how soon a shell must end for an exit without input to
+// count as a failed start rather than a user command.
+const shellRetryWindow = time.Second
+
+// shellInput records whether keystrokes reached the session, so a shell that
+// exits 127 because /bin/sh is missing inside the container is never confused
+// with one where the user ran a missing command. It also forwards Resize to
+// the session, which the terminal plugin discovers on Conn.
+type shellInput struct {
+	docker.ExecSession
+	mu    sync.Mutex
+	typed bool
+}
+
+func (s *shellInput) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	s.typed = true
+	s.mu.Unlock()
+	return s.ExecSession.Write(p)
+}
+
+func (s *shellInput) typedInput() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.typed
+}
+
+// shellStartFailed reports whether a fresh /bin/sh exec failed to start. A
+// missing binary is not a not-found error: ExecCreate and the attach succeed,
+// the runtime writes its error into the TTY ("OCI runtime exec failed: ...
+// stat /bin/sh: no such file or directory") and the exec exits 126/127.
+func shellStartFailed(code int, err error, input *shellInput, out string, elapsed time.Duration) bool {
+	if err != nil || input.typedInput() {
+		return false
+	}
+	if strings.Contains(out, "OCI runtime exec failed") || strings.Contains(out, "stat /bin/sh") {
+		return true
+	}
+	return (code == 126 || code == 127) && elapsed < shellRetryWindow
+}
 
 type terminalState struct {
 	term   *ui.Signal[*terminal.Terminal]
@@ -63,66 +107,96 @@ func (a *App) startTerminal() {
 	current := func() bool {
 		return ctx.Err() == nil && !a.closed && gen == a.detailGen && a.page.Get() == pageDetail && a.detail.ID.Get() == id && a.detail.Tab.Get() == tabShell
 	}
+	// report shows a start failure in the Shell tab unless it is obsolete.
+	report := func(err error) {
+		a.post(func() {
+			if !current() {
+				return
+			}
+			sh.err.Set(docker.UserMessage(err))
+			a.noteDaemonError(err)
+		})
+	}
 	a.shellWorkers.Add(1)
 	a.runAsync(func() {
 		defer a.shellWorkers.Done()
-		if ctx.Err() != nil {
-			return
-		}
-		session, err := engine.ExecInteractive(ctx, id, []string{"/bin/sh"})
-		if docker.IsNotFound(err) && ctx.Err() == nil {
-			session, err = engine.ExecInteractive(ctx, id, []string{"sh"})
-		}
-		// A nil Conn tells MyGo to launch a shell on the host.
-		if session == nil && err == nil {
-			err = errors.New("Docker returned no terminal connection.")
-		}
-		var term *terminal.Terminal
-		if err == nil {
+		// attempt creates one interactive TTY and waits for it to end. It
+		// reports whether the shell could not be started, so the caller can
+		// retry once with the PATH lookup.
+		attempt := func(shell string) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			started := time.Now()
+			session, err := engine.ExecInteractive(ctx, id, []string{shell})
+			if err != nil {
+				if shell == "/bin/sh" && docker.IsNotFound(err) && ctx.Err() == nil {
+					return true
+				}
+				report(err)
+				return false
+			}
+			// A nil session with no error would make MyGo launch a local shell.
+			if session == nil {
+				report(errors.New("Docker returned no terminal connection."))
+				return false
+			}
 			if ctx.Err() != nil {
 				_ = session.Close()
-				return
+				return false
 			}
-			term, err = terminal.New(terminal.Options{Conn: session, NoExitMessage: true})
+			input := &shellInput{ExecSession: session}
+			term, err := terminal.New(terminal.Options{Conn: input, NoExitMessage: true})
 			if err != nil {
 				_ = session.Close()
+				report(err)
+				return false
 			}
+			// Keep ownership here even if a closed window drops the post. Done
+			// follows Conn.Close, and the emulator retains the final scrollback.
+			defer term.Close()
+			a.post(func() {
+				if current() {
+					sh.term.Set(term)
+				}
+			})
+			select {
+			case <-ctx.Done():
+				return false
+			case <-term.Done():
+			}
+			code, waitErr := session.Wait()
+			if shell == "/bin/sh" && shellStartFailed(code, waitErr, input, term.Text(), time.Since(started)) {
+				// Discard the dead TTY; the caller opens the PATH lookup.
+				a.post(func() {
+					if current() {
+						sh.term.Set(nil)
+					}
+				})
+				return true
+			}
+			a.post(func() {
+				if !current() {
+					return
+				}
+				if waitErr != nil {
+					if docker.KindOf(waitErr) == docker.KindTimeout {
+						// The daemon never reported an exit, so there is no code.
+						sh.err.Set("Session ended.")
+						return
+					}
+					sh.err.Set(docker.UserMessage(waitErr))
+					a.noteDaemonError(waitErr)
+					return
+				}
+				sh.exit.Set(&code)
+			})
+			<-ctx.Done()
+			return false
 		}
-		a.post(func() {
-			if !current() {
-				return
-			}
-			if err != nil {
-				sh.err.Set(docker.UserMessage(err))
-				a.noteDaemonError(err)
-				return
-			}
-			sh.term.Set(term)
-		})
-		if err != nil {
-			return
+		if attempt("/bin/sh") {
+			attempt("sh")
 		}
-		// Keep ownership here even if a closed window drops the post. Done
-		// follows Conn.Close, and the emulator retains the final scrollback.
-		defer term.Close()
-		select {
-		case <-ctx.Done():
-			return
-		case <-term.Done():
-		}
-		code, waitErr := session.Wait()
-		a.post(func() {
-			if !current() {
-				return
-			}
-			if waitErr != nil {
-				sh.err.Set(docker.UserMessage(waitErr))
-				a.noteDaemonError(waitErr)
-				return
-			}
-			sh.exit.Set(&code)
-		})
-		<-ctx.Done()
 	})
 }
 
@@ -138,11 +212,17 @@ func (a *App) terminalSection() {
 			case sh.exit.Get() != nil:
 				ui.Textf("Exit code %d", *sh.exit.Get()).Style(s.FontSize(12))
 				button.Outline("New shell", a.startTerminal)
-			case sh.term.Get() == nil:
+			case sh.term.Get() != nil:
+				typography.Caption("Leaving this tab closes the shell.")
+			case sh.cancel != nil:
 				ui.Spinner().Style(s.Size(14))
 				typography.Caption("Starting shell…")
 			default:
-				typography.Caption("Leaving this tab closes the shell.")
+				// The tabs returned without starting work (for example after
+				// an inspect error); a real tab change or this button starts
+				// a new shell.
+				typography.Caption("No shell is running.")
+				button.Outline("Start shell", a.startTerminal)
 			}
 		})
 	})

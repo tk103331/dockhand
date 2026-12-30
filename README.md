@@ -17,8 +17,11 @@ which MyGo bundles in development and release builds.
   ports, environment size and mounts. Logs supports tail selection (100–2000),
   pause, follow, reload and retry, keeping up to 5000 lines. Stats shows live
   resource usage and CPU history. Streaming and polling stop on tab change.
-- **Shell** — opens an interactive Docker TTY with `/bin/sh` and tries `sh`
-  on a not-found error. Type `exit` to end the session and see its exit code.
+- **Shell** — opens an interactive Docker TTY with `/bin/sh`. If the shell
+  cannot be started—the daemon reports it missing, or the exec fails at once
+  because `/bin/sh` is not in the image (the runtime's error appears in the
+  TTY and the exec exits 126/127)—Dockhand retries once with `sh`, which
+  searches `PATH`. Type `exit` to end the session and see its exit code.
   Switching away closes the shell. If Ctrl-D fails, Dockhand uses Linux `/proc`,
   `sh`, `tr` and `grep` to stop processes with the session's unique marker.
 - **Images** — repository, tag, ID, size, created; filter box; Remove with

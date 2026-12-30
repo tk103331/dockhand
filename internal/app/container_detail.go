@@ -106,8 +106,15 @@ func (a *App) refreshDetail() {
 					a.detail.Name.Set(n)
 				}
 			}
-			if a.detail.Tab.Get() == tabLogs {
+			// Start the selected tab's work that refreshDetail reset: logs
+			// reload for the new TTY setting, and a stats poll stopped by an
+			// earlier inspect error resumes (a first watch pass now starts
+			// nothing).
+			switch a.detail.Tab.Get() {
+			case tabLogs:
 				a.loadLogs()
+			case tabStats:
+				a.startStatsPoll()
 			}
 		})
 	})
@@ -115,6 +122,13 @@ func (a *App) refreshDetail() {
 
 // switchDetailTab runs for both pointer and programmatic selection.
 func (a *App) switchDetailTab(tab, prev string) {
+	// The watch's first pass has no previous tab: openContainer and
+	// refreshDetail start the default tab's work themselves. Starting here
+	// would silently open a new shell when the tabs return after an inspect
+	// error, without the user asking for one.
+	if prev == "" {
+		return
+	}
 	d := &a.detail
 	switch prev {
 	case tabLogs:
@@ -129,6 +143,8 @@ func (a *App) switchDetailTab(tab, prev string) {
 		return
 	}
 	switch tab {
+	case tabOverview:
+		// Nothing to start.
 	case tabLogs:
 		// Preserve the snapshot when the user paused following.
 		if !d.LogsStreaming.Get() && (d.LogsFollow.Get() || d.LogsState.Get() != LoadLoaded) {
@@ -138,6 +154,9 @@ func (a *App) switchDetailTab(tab, prev string) {
 		a.startStatsPoll()
 	case tabShell:
 		a.startTerminal()
+	default:
+		// An unknown tab value falls back to the summary.
+		d.Tab.Set(tabOverview)
 	}
 }
 

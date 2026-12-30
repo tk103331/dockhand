@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/moby/moby/api/types/container"
 
 	"dockhand/internal/docker"
 )
@@ -147,7 +149,12 @@ func TestShellExitAndReconnect(t *testing.T) {
 		label string
 		code  int
 		err   error
-	}{{"Exit code 0", 0, nil}, {"Exit code 7", 7, nil}, {"inspect failed", 0, errors.New("inspect failed")}} {
+	}{
+		{"Exit code 0", 0, nil},
+		{"Exit code 7", 7, nil},
+		{"inspect failed", 0, errors.New("inspect failed")},
+		{"Session ended.", 0, &docker.Error{Kind: docker.KindTimeout, Message: "The Docker daemon did not respond in time."}},
+	} {
 		t.Run(tc.label, func(t *testing.T) {
 			s := newTestSession()
 			s.code, s.waitErr = tc.code, tc.err
@@ -208,6 +215,157 @@ func TestShellStartErrorAndRetry(t *testing.T) {
 	if !slices.Equal(commands, []string{"/bin/sh", "sh", "/bin/sh"}) {
 		t.Fatalf("commands: %v", commands)
 	}
+}
+
+// TestShellRetriesMissingShell covers a missing /bin/sh: the daemon accepts
+// the exec and returns a TTY, then the runtime writes its error there and the
+// exec exits 127. Nothing was typed, so the shell retries once with sh.
+func TestShellRetriesMissingShell(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Skipf("libghostty-vt unavailable: %v", err)
+	}
+	failed, fallback := newTestSession(), newTestSession()
+	failed.code = 127
+	var mu sync.Mutex
+	var commands []string
+	engine := quietLogsEngine()
+	engine.interactive = func(_ context.Context, _ string, cmd []string) (docker.ExecSession, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		commands = append(commands, cmd[0])
+		if len(commands) == 1 {
+			return failed, nil
+		}
+		return fallback, nil
+	}
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
+	click(t, tt, "Shell")
+	p.until(t, "first terminal", func() bool { return a.detail.shell.term.Get() != nil })
+	first := a.detail.shell.term.Get()
+	if _, err := io.WriteString(failed.output, "OCI runtime exec failed: exec: \"/bin/sh\": stat /bin/sh: no such file or directory\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = failed.output.Close()
+	p.until(t, "fallback terminal", func() bool {
+		term := a.detail.shell.term.Get()
+		return term != nil && term != first
+	})
+	p.until(t, "failed session closed", func() bool {
+		failed.mu.Lock()
+		defer failed.mu.Unlock()
+		return failed.closes == 1
+	})
+	tt.Frame()
+	mu.Lock()
+	got := slices.Clone(commands)
+	mu.Unlock()
+	if !slices.Equal(got, []string{"/bin/sh", "sh"}) {
+		t.Fatalf("commands: %v", got)
+	}
+	if err := a.detail.shell.err.Get(); err != "" {
+		t.Fatalf("fallback surfaced an error: %s", err)
+	}
+	if a.detail.shell.exit.Get() != nil || !tt.HasText("Terminal") {
+		t.Fatalf("fallback shell not shown: %v", tt.Texts())
+	}
+	a.WaitForTerminals()
+}
+
+// TestShellTypedExitDoesNotRetry proves the fallback never replaces a session
+// the user typed into, even when it exits 127: that is a missing command, not
+// a missing shell.
+func TestShellTypedExitDoesNotRetry(t *testing.T) {
+	s := newTestSession()
+	s.code = 127
+	var started atomic.Int32
+	engine := quietLogsEngine()
+	engine.interactive = func(_ context.Context, _ string, cmd []string) (docker.ExecSession, error) {
+		started.Add(1)
+		if !slices.Equal(cmd, []string{"/bin/sh"}) {
+			t.Errorf("unexpected fallback with %v", cmd)
+		}
+		return s, nil
+	}
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
+	click(t, tt, "Shell")
+	p.until(t, "shell started", func() bool { return a.detail.shell.term.Get() != nil })
+	tt.Type("nope")
+	tt.Key(0, ui.KeyEnter)
+	p.until(t, "typed command", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return strings.Contains(s.input.String(), "nope\r")
+	})
+	_ = s.output.Close()
+	p.until(t, "shell exited", func() bool {
+		return a.detail.shell.exit.Get() != nil || a.detail.shell.err.Get() != ""
+	})
+	tt.Frame()
+	if started.Load() != 1 || a.detail.shell.exit.Get() == nil || *a.detail.shell.exit.Get() != 127 {
+		t.Fatalf("typed exit retried: started=%d exit=%v err=%q", started.Load(), a.detail.shell.exit.Get(), a.detail.shell.err.Get())
+	}
+	a.WaitForTerminals()
+}
+
+// TestInspectErrorDoesNotRestartShellOnRecovery guards the tabs' first watch
+// pass: after an inspect failure closes the shell and replaces the tabs,
+// recovery on the same Shell tab must not open a new shell by itself.
+func TestInspectErrorDoesNotRestartShellOnRecovery(t *testing.T) {
+	if err := terminal.Load(); err != nil {
+		t.Skipf("libghostty-vt unavailable: %v", err)
+	}
+	fail := false
+	engine := quietLogsEngine()
+	engine.inspect = func(context.Context, string) (container.InspectResponse, error) {
+		if fail {
+			return container.InspectResponse{}, &docker.Error{Op: "Inspect", Kind: docker.KindConflict, Host: "unix:///var/run/docker.sock", Message: "inspect hiccup"}
+		}
+		return sampleInspect(true), nil
+	}
+	var mu sync.Mutex
+	started := 0
+	engine.interactive = func(context.Context, string, []string) (docker.ExecSession, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		started++
+		return newTestSession(), nil
+	}
+	a, tt, p := newDetailApp(t, engine)
+	openDetail(t, a, tt, p)
+	click(t, tt, "Shell")
+	p.until(t, "shell started", func() bool { return a.detail.shell.term.Get() != nil })
+	// A transient inspect failure closes the shell and replaces the tabs.
+	fail = true
+	click(t, tt, "Refresh")
+	p.until(t, "inspect error", func() bool { return a.detail.InspectState.Get() == LoadError })
+	tt.Frame()
+	if !tt.HasText("Could not inspect container") {
+		t.Fatalf("inspect error not shown: %v", tt.Texts())
+	}
+	fail = false
+	click(t, tt, "Retry")
+	p.until(t, "detail recovered", func() bool { return a.detail.InspectState.Get() == LoadLoaded })
+	tt.Frame()
+	mu.Lock()
+	got := started
+	mu.Unlock()
+	if got != 1 || a.detail.shell.term.Get() != nil || a.detail.shell.cancel != nil {
+		t.Fatalf("recovery restarted the shell: started=%d term=%v", got, a.detail.shell.term.Get())
+	}
+	if tt.HasText("Starting shell…") || !tt.HasText("Start shell") {
+		t.Fatalf("recovered shell state: %v", tt.Texts())
+	}
+	// A real tab change still starts a shell.
+	click(t, tt, "Overview")
+	click(t, tt, "Shell")
+	p.until(t, "new shell", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return started == 2 && a.detail.shell.term.Get() != nil
+	})
+	a.WaitForTerminals()
 }
 
 func TestShellLateStartupAfterReentry(t *testing.T) {
