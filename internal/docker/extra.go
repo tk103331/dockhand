@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/moby/moby/api/types/build"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/volume"
@@ -28,10 +29,12 @@ type DiskUsageBucket struct {
 
 // DiskUsageSummary reports system disk usage across Docker resources.
 type DiskUsageSummary struct {
-	Images     DiskUsageBucket
-	Containers DiskUsageBucket
-	Volumes    DiskUsageBucket
-	BuildCache DiskUsageBucket
+	Images          DiskUsageBucket
+	Containers      DiskUsageBucket
+	Volumes         DiskUsageBucket
+	BuildCache      DiskUsageBucket
+	BuildCacheItems []build.CacheRecord
+	VolumeItems     []volume.Volume
 }
 
 // TotalSize returns the combined disk usage across all buckets.
@@ -271,6 +274,7 @@ func (c *Client) DiskUsage(ctx context.Context) (DiskUsageSummary, error) {
 		Images:     true,
 		Volumes:    true,
 		BuildCache: true,
+		Verbose:    true,
 	})
 	if err != nil {
 		return DiskUsageSummary{}, c.wrap("DiskUsage", err)
@@ -300,6 +304,8 @@ func (c *Client) DiskUsage(ctx context.Context) (DiskUsageSummary, error) {
 			TotalSize:   res.BuildCache.TotalSize,
 			Reclaimable: res.BuildCache.Reclaimable,
 		},
+		BuildCacheItems: res.BuildCache.Items,
+		VolumeItems:     res.Volumes.Items,
 	}, nil
 }
 

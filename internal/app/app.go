@@ -9,6 +9,7 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/sound"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/moby/moby/api/types/build"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/network"
@@ -56,6 +57,7 @@ const (
 	pageImageDetail   Page = "image_detail"
 	pageVolumes       Page = "volumes"
 	pageVolumeDetail  Page = "volume_detail"
+	pageBuilds        Page = "builds"
 	pageNetworks      Page = "networks"
 	pageNetworkDetail Page = "network_detail"
 	pageEvents        Page = "events"
@@ -132,7 +134,9 @@ type detailState struct {
 	LogsStreaming  *ui.Signal[bool]
 	LogsFilter     *ui.Signal[string] // substring filter on displayed log lines
 	LogsLevel      *ui.Signal[string] // "All", "Error", "Warn", "Info"
+	LogsStream     *ui.Signal[string] // "All", "stdout", "stderr"
 	LogsTimestamps *ui.Signal[bool]   // whether to request daemon timestamps
+	LogsWrap       *ui.Signal[bool]   // whether long log lines wrap instead of truncating
 	logsCancel     context.CancelFunc
 
 	ShowRawJSON *ui.Signal[bool]
@@ -172,7 +176,9 @@ func newDetailState() detailState {
 		LogsStreaming:  ui.NewSignal(false),
 		LogsFilter:     ui.NewSignal(""),
 		LogsLevel:      ui.NewSignal(logLevelAll),
+		LogsStream:     ui.NewSignal(logStreamAll),
 		LogsTimestamps: ui.NewSignal(false),
+		LogsWrap:       ui.NewSignal(false),
 		ShowRawJSON:    ui.NewSignal(false),
 		Top:            ui.NewSignalFunc(docker.ContainerTopResult{}, nil),
 		TopState:       ui.NewSignal(LoadIdle),
@@ -193,18 +199,51 @@ type eventEntry struct {
 	ev  docker.Event
 }
 
+type envRow struct {
+	ID    int
+	Key   *ui.Signal[string]
+	Value *ui.Signal[string]
+}
+
+type portRow struct {
+	ID        int
+	Host      *ui.Signal[string]
+	Container *ui.Signal[string]
+	Protocol  *ui.Signal[string] // "tcp", "udp", "sctp"
+}
+
+type volumeRow struct {
+	ID     int
+	Source *ui.Signal[string]
+	Target *ui.Signal[string]
+	Mode   *ui.Signal[string] // "rw", "ro"
+}
+
 // createForm is the state of the Run container dialog. Its fields are signals
 // so the dialog's inputs bind to them directly and so the dialog re-renders
 // when a create finishes.
 type createForm struct {
 	Open          *ui.Signal[bool]
 	Image         *ui.Signal[string]
+	ImagePicker   *ui.Signal[string] // "", "local", "hub"
+	HubQuery      *ui.Signal[string]
+	HubResults    *ui.Signal[[]registry.SearchResult]
+	HubState      *ui.Signal[LoadState]
+	HubErr        *ui.Signal[string]
+	HubSeq        int
 	Name          *ui.Signal[string]
 	Command       *ui.Signal[string]
 	WorkingDir    *ui.Signal[string]
-	Env           *ui.Signal[string] // one KEY=value per line
-	Ports         *ui.Signal[string] // one host:container mapping per line
-	Volumes       *ui.Signal[string] // one host:container[:ro] mapping per line
+	Env           *ui.Signal[string] // raw mode: one KEY=value per line
+	EnvRows       *ui.Signal[[]envRow]
+	EnvRaw        *ui.Signal[bool]
+	Ports         *ui.Signal[string] // raw mode: one host:container mapping per line
+	PortRows      *ui.Signal[[]portRow]
+	PortsRaw      *ui.Signal[bool]
+	Volumes       *ui.Signal[string] // raw mode: one host:container[:ro] mapping per line
+	VolumeRows    *ui.Signal[[]volumeRow]
+	VolumesRaw    *ui.Signal[bool]
+	NextRowID     int
 	RestartPolicy *ui.Signal[string] // "no", "unless-stopped", "always", "on-failure"
 	AutoStart     *ui.Signal[bool]
 	Running       *ui.Signal[bool]
@@ -216,12 +255,23 @@ func newCreateForm() createForm {
 	return createForm{
 		Open:          ui.NewSignal(false),
 		Image:         ui.NewSignal(""),
+		ImagePicker:   ui.NewSignal(""),
+		HubQuery:      ui.NewSignal(""),
+		HubResults:    ui.NewSignalFunc([]registry.SearchResult(nil), nil),
+		HubState:      ui.NewSignal(LoadIdle),
+		HubErr:        ui.NewSignal(""),
 		Name:          ui.NewSignal(""),
 		Command:       ui.NewSignal(""),
 		WorkingDir:    ui.NewSignal(""),
 		Env:           ui.NewSignal(""),
+		EnvRows:       ui.NewSignalFunc([]envRow(nil), nil),
+		EnvRaw:        ui.NewSignal(false),
 		Ports:         ui.NewSignal(""),
+		PortRows:      ui.NewSignalFunc([]portRow(nil), nil),
+		PortsRaw:      ui.NewSignal(false),
 		Volumes:       ui.NewSignal(""),
+		VolumeRows:    ui.NewSignalFunc([]volumeRow(nil), nil),
+		VolumesRaw:    ui.NewSignal(false),
 		RestartPolicy: ui.NewSignal("no"),
 		AutoStart:     ui.NewSignal(true),
 		Running:       ui.NewSignal(false),
@@ -301,6 +351,7 @@ type imageDetailState struct {
 	Err     *ui.Signal[string]
 	ErrKind *ui.Signal[docker.Kind]
 	Seq     int
+	files   resourceFilesState
 }
 
 func newImageDetailState() imageDetailState {
@@ -313,19 +364,24 @@ func newImageDetailState() imageDetailState {
 		State:   ui.NewSignal(LoadIdle),
 		Err:     ui.NewSignal(""),
 		ErrKind: ui.NewSignal(docker.Kind("")),
+		files:   newResourceFilesState(),
 	}
 }
 
 // volumeDetailState holds the open volume detail view state.
 type volumeDetailState struct {
+	Tab    *ui.Signal[string]
 	Name   *ui.Signal[string]
 	Volume *ui.Signal[volume.Volume]
+	files  resourceFilesState
 }
 
 func newVolumeDetailState() volumeDetailState {
 	return volumeDetailState{
+		Tab:    ui.NewSignal(volTabInfo),
 		Name:   ui.NewSignal(""),
 		Volume: ui.NewSignalFunc(volume.Volume{}, nil),
+		files:  newResourceFilesState(),
 	}
 }
 
@@ -462,6 +518,7 @@ type App struct {
 	engine           docker.Engine
 	version          string
 	icon             []byte
+	logoBitmap       *ui.Bitmap
 	runtimeOS        string
 	asyncFn          func(func())
 	postFn           func(func())
@@ -520,41 +577,59 @@ type App struct {
 	composeFilter    *ui.Signal[string]
 	composeCollapsed *ui.Signal[map[string]bool]
 	composePending   *ui.Signal[map[string]string] // project name -> action in flight
+	composeLogs      composeLogsState
 
 	// Images state.
-	images          *ui.Signal[[]image.Summary]
-	imagesState     *ui.Signal[LoadState]
-	imagesErr       *ui.Signal[string]
-	imagesErrKind   *ui.Signal[docker.Kind]
-	imagesSeq       int
-	imagesBusy      bool
-	imageFilter     *ui.Signal[string]
-	imageSort       *ui.Signal[ui.SortOrder]
-	selectedImages  *ui.Signal[map[string]bool]
-	bulkImgBusy     *ui.Signal[bool]
-	pendingImg      *ui.Signal[map[string]string] // image reference -> action in flight
-	pruning         *ui.Signal[bool]
-	imgDetail       imageDetailState
-	hubSearch       hubSearchState
-	imgTag          imageTagForm
-	imgTagGen       int
-	imgTransferBusy *ui.Signal[bool]
+	images           *ui.Signal[[]image.Summary]
+	imagesState      *ui.Signal[LoadState]
+	imagesErr        *ui.Signal[string]
+	imagesErrKind    *ui.Signal[docker.Kind]
+	imagesSeq        int
+	imagesBusy       bool
+	imageFilter      *ui.Signal[string]
+	imageUsageFilter *ui.Signal[string] // "All", "In Use", "Unused", "Dangling"
+	imageSort        *ui.Signal[ui.SortOrder]
+	selectedImages   *ui.Signal[map[string]bool]
+	bulkImgBusy      *ui.Signal[bool]
+	pendingImg       *ui.Signal[map[string]string] // image reference -> action in flight
+	pruning          *ui.Signal[bool]
+	imgDetail        imageDetailState
+	hubSearch        hubSearchState
+	imgTag           imageTagForm
+	imgTagGen        int
+	imgTransferBusy  *ui.Signal[bool]
 
 	// Volumes state.
-	volumes         *ui.Signal[[]volume.Volume]
-	volumesState    *ui.Signal[LoadState]
-	volumesErr      *ui.Signal[string]
-	volumesErrKind  *ui.Signal[docker.Kind]
-	volumesSeq      int
-	volumeFilter    *ui.Signal[string]
-	volumeSort      *ui.Signal[ui.SortOrder]
-	selectedVolumes *ui.Signal[map[string]bool]
-	bulkVolBusy     *ui.Signal[bool]
-	pendingVolumes  *ui.Signal[map[string]string] // volume name -> action in flight
-	pruningVolumes  *ui.Signal[bool]
-	volCreate       volumeCreateForm
-	volCreateGen    int
-	volDetail       volumeDetailState
+	volumes           *ui.Signal[[]volume.Volume]
+	volumesState      *ui.Signal[LoadState]
+	volumesErr        *ui.Signal[string]
+	volumesErrKind    *ui.Signal[docker.Kind]
+	volumesSeq        int
+	volumeFilter      *ui.Signal[string]
+	volumeUsageFilter *ui.Signal[string] // "All", "In Use", "Unused"
+	volumeSort        *ui.Signal[ui.SortOrder]
+	selectedVolumes   *ui.Signal[map[string]bool]
+	bulkVolBusy       *ui.Signal[bool]
+	pendingVolumes    *ui.Signal[map[string]string] // volume name -> action in flight
+	pruningVolumes    *ui.Signal[bool]
+	volCreate         volumeCreateForm
+	volCreateGen      int
+	volDetail         volumeDetailState
+
+	// Builds / Build Cache state.
+	builds            *ui.Signal[[]build.CacheRecord]
+	buildsState       *ui.Signal[LoadState]
+	buildsErr         *ui.Signal[string]
+	buildsErrKind     *ui.Signal[docker.Kind]
+	buildsSeq         int
+	buildFilter       *ui.Signal[string]
+	buildStatusFilter *ui.Signal[string] // "All", "In Use", "Unused", "Shared"
+	buildSort         *ui.Signal[ui.SortOrder]
+	pruningBuilds     *ui.Signal[bool]
+	selectedBuildID   *ui.Signal[string]
+
+	// Command Palette (Cmd+K).
+	palette paletteState
 
 	// Networks state.
 	networks         *ui.Signal[[]network.Summary]
@@ -604,6 +679,7 @@ type App struct {
 	eventsCancel    context.CancelFunc
 
 	// Image pull state.
+	pullDlgOpen   *ui.Signal[bool]
 	pullRef       *ui.Signal[string]
 	pullActiveRef *ui.Signal[string]
 	pullRunning   *ui.Signal[bool]
@@ -646,10 +722,15 @@ func New(opts Options) *App {
 	if saved.AutoRefresh != nil {
 		initAutoRefresh = *saved.AutoRefresh
 	}
+	var logoBitmap *ui.Bitmap
+	if len(opts.Icon) > 0 {
+		logoBitmap, _ = ui.DecodeBitmapScaled(opts.Icon, 64)
+	}
 	return &App{
 		engine:               opts.Engine,
 		version:              opts.Version,
 		icon:                 opts.Icon,
+		logoBitmap:           logoBitmap,
 		runtimeOS:            opts.RuntimeOS,
 		asyncFn:              opts.Async,
 		postFn:               opts.Post,
@@ -687,11 +768,13 @@ func New(opts Options) *App {
 		composeFilter:        ui.NewSignal(""),
 		composeCollapsed:     ui.NewSignalFunc(map[string]bool{}, nil),
 		composePending:       ui.NewSignalFunc(map[string]string{}, nil),
+		composeLogs:          newComposeLogsState(),
 		images:               ui.NewSignalFunc([]image.Summary(nil), nil),
 		imagesState:          ui.NewSignal(LoadIdle),
 		imagesErr:            ui.NewSignal(""),
 		imagesErrKind:        ui.NewSignal(docker.Kind("")),
 		imageFilter:          ui.NewSignal(""),
+		imageUsageFilter:     ui.NewSignal(imgFilterAll),
 		imageSort:            ui.NewSignal(ui.SortOrder{}),
 		selectedImages:       ui.NewSignalFunc(map[string]bool{}, nil),
 		bulkImgBusy:          ui.NewSignal(false),
@@ -706,6 +789,7 @@ func New(opts Options) *App {
 		volumesErr:           ui.NewSignal(""),
 		volumesErrKind:       ui.NewSignal(docker.Kind("")),
 		volumeFilter:         ui.NewSignal(""),
+		volumeUsageFilter:    ui.NewSignal(volFilterAll),
 		volumeSort:           ui.NewSignal(ui.SortOrder{}),
 		selectedVolumes:      ui.NewSignalFunc(map[string]bool{}, nil),
 		bulkVolBusy:          ui.NewSignal(false),
@@ -713,6 +797,16 @@ func New(opts Options) *App {
 		pruningVolumes:       ui.NewSignal(false),
 		volCreate:            newVolumeCreateForm(),
 		volDetail:            newVolumeDetailState(),
+		builds:               ui.NewSignalFunc([]build.CacheRecord(nil), nil),
+		buildsState:          ui.NewSignal(LoadIdle),
+		buildsErr:            ui.NewSignal(""),
+		buildsErrKind:        ui.NewSignal(docker.Kind("")),
+		buildFilter:          ui.NewSignal(""),
+		buildStatusFilter:    ui.NewSignal(buildFilterAll),
+		buildSort:            ui.NewSignal(ui.SortOrder{}),
+		pruningBuilds:        ui.NewSignal(false),
+		selectedBuildID:      ui.NewSignal(""),
+		palette:              newPaletteState(),
 		networks:             ui.NewSignalFunc([]network.Summary(nil), nil),
 		networksState:        ui.NewSignal(LoadIdle),
 		networksErr:          ui.NewSignal(""),
@@ -742,6 +836,7 @@ func New(opts Options) *App {
 		eventsErrKind:        ui.NewSignal(docker.Kind("")),
 		eventsPaused:         ui.NewSignal(false),
 		eventsStreaming:      ui.NewSignal(false),
+		pullDlgOpen:          ui.NewSignal(false),
 		pullRef:              ui.NewSignal(""),
 		pullActiveRef:        ui.NewSignal(""),
 		pullRunning:          ui.NewSignal(false),
@@ -810,8 +905,8 @@ func (a *App) Page() Page { return a.page.Get() }
 func (a *App) OpenWindow() {
 	a.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     "Dockhand",
-		Width:     1040,
-		Height:    720,
+		Width:     1160,
+		Height:    740,
 		MinWidth:  760,
 		MinHeight: 520,
 		StateKey:  "main",
@@ -1031,7 +1126,7 @@ func (a *App) RefreshVolumes() {
 				a.noteDaemonError(err)
 				return
 			}
-			a.volumes.Set(items)
+			a.volumes.Set(mergeVolumeUsage(items, a.diskUsage.Peek().VolumeItems))
 			a.volumesState.Set(LoadLoaded)
 			a.volumesErr.Set("")
 			a.volumesErrKind.Set(docker.Kind(""))
@@ -1089,6 +1184,8 @@ func (a *App) refreshPage(p Page) {
 		a.RefreshImages()
 	case pageVolumes:
 		a.RefreshVolumes()
+	case pageBuilds:
+		a.RefreshBuilds()
 	case pageNetworks:
 		a.RefreshNetworks()
 	case pageEvents:
@@ -1116,12 +1213,21 @@ func (a *App) stopDetailActivity() {
 // navigate switches the main pane to p and refreshes its data.
 func (a *App) navigate(p Page) {
 	switch p {
-	case pageContainers, pageCompose, pageImages, pageVolumes, pageNetworks, pageEvents, pageStorage:
+	case pageContainers, pageCompose, pageImages, pageVolumes, pageBuilds, pageNetworks, pageEvents, pageStorage:
 	default:
 		return
 	}
 	if a.page.Get() == pageDetail {
 		a.stopDetailActivity()
+	}
+	if a.page.Get() == pageCompose {
+		a.closeComposeLogs()
+	}
+	if a.page.Get() == pageImageDetail {
+		a.imgDetail.files.stop()
+	}
+	if a.page.Get() == pageVolumeDetail {
+		a.volDetail.files.stop()
 	}
 	if a.page.Get() == pageEvents {
 		a.stopEvents()
@@ -1175,9 +1281,14 @@ func (a *App) markClosed() {
 	a.networksSeq++
 	a.daemonSeq++
 	a.storageSeq++
+	a.buildsSeq++
 	a.imgDetail.Seq++
+	a.imgDetail.files.stop()
+	a.volDetail.files.stop()
 	a.netDetail.Seq++
 	a.stopDetailActivity()
+	a.stopComposeLogs()
+	a.palette.Open.Set(false)
 	a.confirm.Set(nil)
 	a.create.Open.Set(false)
 	a.createGen++
@@ -1201,6 +1312,7 @@ func (a *App) markClosed() {
 	a.imgTagGen++
 	a.imgTag.Running.Set(false)
 	a.endpointDlg.Open.Set(false)
+	a.pullDlgOpen.Set(false)
 	a.hubSearch.Seq++
 	a.destroyTray()
 	a.stopEvents()

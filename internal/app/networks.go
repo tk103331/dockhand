@@ -9,7 +9,6 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
 	"github.com/ELY-Open-Source/CrychicUI/data"
-	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/feedback"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/overlay"
@@ -53,19 +52,20 @@ func (a *App) filteredNetworks() []network.Summary {
 
 // networksView draws the network list with search, create, prune and remove.
 func (a *App) networksView() {
-	listToolbar("Networks", a.networkFilter, a.networksState, a.RefreshNetworks, func() {
-		button.LoadingButton("Prune", a.pruningNetworks, a.askPruneNetworks).
+	lang := a.lang.Peek()
+	a.listToolbar("Networks", a.networkFilter, a.networksState, a.RefreshNetworks, func() {
+		button.LoadingButton(tr(lang, "Prune"), a.pruningNetworks, a.askPruneNetworks).
 			Key("networks-prune").
 			Disabled(func() bool { return a.pruningNetworks.Get() || a.networksState.Get() != LoadLoaded })
-		button.Solid("Create network", a.openNetworkCreateForm).Key("networks-create")
+		button.Solid(tr(lang, "Create network"), a.openNetworkCreateForm).Key("networks-create")
 	})
 
 	ui.Dynamic(func() {
 		switch a.networksState.Get() {
 		case LoadIdle:
-			ui.Text("Networks have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Networks have not been loaded yet.")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadLoading:
-			ui.Text("Loading networks…").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Loading networks…")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadError:
 			a.errorState("Could not load networks", a.networksErr.Get(), a.networksErrKind.Get() == docker.KindUnavailable, a.retry(pageNetworks))
 		case LoadLoaded:
@@ -76,31 +76,54 @@ func (a *App) networksView() {
 
 // networkTable renders the loaded networks as a table.
 func (a *App) networkTable() {
+	lang := a.lang.Peek()
 	all := a.networks.Get()
 	rows := a.sortedNetworks(a.filteredNetworks())
-	label := plural(len(all), "network", "networks")
+	label := trPlural(lang, len(all), "network", "networks", "个网络")
 	if a.networkFilter.Get() != "" && len(all) > 0 {
-		label = fmt.Sprintf("%d of %s", len(rows), label)
+		if lang == langZH {
+			label = fmt.Sprintf("%d / %d 个网络", len(rows), len(all))
+		} else {
+			label = fmt.Sprintf("%d of %s", len(rows), label)
+		}
 	}
-	typography.Caption(label).Style(s.NoShrink(true))
+	var visibleIDs []string
+	for _, n := range rows {
+		if !isBuiltinNetwork(n.Name) {
+			visibleIDs = append(visibleIDs, n.ID)
+		}
+	}
+	a.tableControlBar(
+		"nets-select-all",
+		visibleIDs,
+		a.selectedNetworks,
+		label,
+		"",
+		func() int { return len(a.selectedNetworkIDs()) },
+		a.bulkNetBusy,
+		"Removing selected networks…",
+		func() {
+			button.Destructive(tr(lang, "Remove selected"), a.askBulkRemoveNetworks).Key("bulk-net-remove").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
+			button.Ghost(tr(lang, "Clear"), func() { a.selectedNetworks.Set(map[string]bool{}) }).Key("bulk-net-clear").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 8), s.FontSize(11.5))
+		},
+	)
 	if len(all) == 0 {
-		feedback.EmptyState("network", "No networks", "There are no networks on this Docker daemon.", "", nil)
+		feedback.EmptyState("network", tr(lang, "No networks"), tr(lang, "There are no networks on this Docker daemon."), "", nil)
 		return
 	}
 	if len(rows) == 0 {
-		feedback.EmptyState("search", "No networks match the filter.", "", "Clear filter", func() { a.networkFilter.Set("") })
+		feedback.EmptyState("search", tr(lang, "No networks match the filter."), "", tr(lang, "Clear filter"), func() { a.networkFilter.Set("") })
 		return
 	}
 
-	a.bulkNetworksBar()
-
 	cols := []ui.TableColumn{
-		{Title: "Name", ID: "name", MinWidth: 108, Sortable: true},
-		{Title: "Driver", ID: "driver", Width: 88, Sortable: true},
-		{Title: "Scope", ID: "scope", Width: 78, Sortable: true},
-		{Title: "ID", ID: "id", Width: 112},
-		{Title: "Created", ID: "created", Width: 172, Sortable: true},
-		{Title: "Actions", ID: "actions", Width: 88, Fixed: true},
+		{Title: tr(lang, "Name"), ID: "name", MinWidth: 140, Sortable: true},
+		{Title: tr(lang, "Driver"), ID: "driver", Width: 82, Sortable: true},
+		{Title: tr(lang, "Scope"), ID: "scope", Width: 72, Sortable: true},
+		{Title: tr(lang, "Subnet"), ID: "subnet", Width: 124},
+		{Title: "ID", ID: "id", Width: 96},
+		{Title: tr(lang, "Created"), ID: "created", Width: 152, Sortable: true},
+		{Title: tr(lang, "Actions"), ID: "actions", Width: 84, Fixed: true},
 	}
 	data.DataTable("Networks", rows, func(n network.Summary) string { return n.ID }, cols, func(n network.Summary, col int) {
 		switch col {
@@ -111,11 +134,13 @@ func (a *App) networkTable() {
 					ui.Dynamic(func() {
 						sel := a.selectedNetworks.Get()[net.ID]
 						glyph := "square"
+						col := s.Palette.TextMuted
 						if sel {
 							glyph = "square-check"
+							col = s.Palette.Accent
 						}
 						button.IconButton("Select "+net.Name, glyph, func() { a.toggleNetworkSelected(net.ID) }).
-							Key("net-sel:"+net.ID).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent))
+							Key("net-sel:"+net.ID).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(col))
 					})
 				}
 				button.Ghost(net.Name, func() { a.openNetwork(net.ID, net.Name) }).
@@ -128,14 +153,20 @@ func (a *App) networkTable() {
 		case 2:
 			ui.Text(n.Scope).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 3:
-			ui.Text(shortID(n.ID)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(n.ID)
+			subnet := "—"
+			if len(n.IPAM.Config) > 0 && n.IPAM.Config[0].Subnet.IsValid() {
+				subnet = n.IPAM.Config[0].Subnet.String()
+			}
+			ui.Text(subnet).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(subnet)
 		case 4:
+			ui.Text(shortID(n.ID)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(n.ID)
+		case 5:
 			created := "—"
 			if !n.Created.IsZero() {
 				created = formatTime(n.Created)
 			}
 			ui.Text(created).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-		case 5:
+		case 6:
 			if isBuiltinNetwork(n.Name) {
 				ui.Text("—").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				return
@@ -146,7 +177,7 @@ func (a *App) networkTable() {
 					return
 				}
 				id, name := n.ID, n.Name
-				actionButton(false, actionRemove, "net-remove:"+id, func() { a.askRemoveNetwork(id, name) })
+				a.actionButton(false, actionRemove, "net-remove:"+id, func() { a.askRemoveNetwork(id, name) })
 			})
 		}
 	}, data.DataTableOptions[string]{Sort: a.networkSort}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
@@ -202,26 +233,6 @@ func (a *App) selectedNetworkIDs() []string {
 		}
 	}
 	return out
-}
-
-func (a *App) bulkNetworksBar() {
-	ui.Dynamic(func() {
-		ids := a.selectedNetworkIDs()
-		if len(ids) == 0 {
-			return
-		}
-		busy := a.bulkNetBusy.Get()
-		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Accent.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.3))).Children(func() {
-			display.Badge(fmt.Sprintf("%d selected", len(ids)), display.BadgeOptions{Variant: display.BadgeNeutral})
-			ui.Spacer()
-			if busy {
-				typography.Caption("Removing selected networks…")
-				return
-			}
-			button.Destructive("Remove selected", a.askBulkRemoveNetworks).Key("bulk-net-remove").Style(s.Height(26), s.Padding(2, 8))
-			button.Ghost("Clear", func() { a.selectedNetworks.Set(map[string]bool{}) }).Key("bulk-net-clear").Style(s.Height(26), s.Padding(2, 8))
-		})
-	})
 }
 
 func (a *App) askBulkRemoveNetworks() {
@@ -450,8 +461,9 @@ func (a *App) createNetwork() {
 }
 
 func (a *App) networkCreateDialog() {
+	lang := a.lang.Peek()
 	f := &a.netCreate
-	overlay.Modal("Create network", f.Open, overlay.ModalOptions{OnClose: func() {
+	overlay.Modal(tr(lang, "Create network"), f.Open, overlay.ModalOptions{OnClose: func() {
 		if f.Running.Get() {
 			f.Open.Set(true)
 			return
@@ -460,22 +472,22 @@ func (a *App) networkCreateDialog() {
 	}}, func() {
 		singleLine := s.Of(s.Width(s.Fill), s.Background(s.Palette.Background), s.Padding(8, 12))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(3)).Children(func() {
-			createField("Network name", func() {
+			createField(tr(lang, "Network name"), func() {
 				ui.TextInput(f.Name).Placeholder("e.g. app-net").OnSubmit(a.createNetwork).Key("net-create-name").
 					Label("Network name").AutoFocus().Style(singleLine).Disabled(f.Running)
 			})
-			createField("Driver", func() {
+			createField(tr(lang, "Driver"), func() {
 				choice.Dropdown("Driver", networkDriverOptions, f.Driver).Key("net-create-driver").
 					Style(s.Width(s.Fill), s.Height(32), s.Padding(2, 8)).Disabled(f.Running)
 			})
-			choice.Toggle("Internal (restrict external access)", f.Internal).Key("net-create-internal").Disabled(f.Running)
+			choice.Toggle(tr(lang, "Internal (restrict external access)"), f.Internal).Key("net-create-internal").Disabled(f.Running)
 		})
 		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
 			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-			button.Ghost("Cancel", a.closeNetworkCreateForm).Key("net-create-cancel").Disabled(f.Running)
-			button.LoadingButton("Create", f.Running, a.createNetwork).Key("net-create-submit").Disabled(f.Running)
+			button.Ghost(tr(lang, "Cancel"), a.closeNetworkCreateForm).Key("net-create-cancel").Disabled(f.Running)
+			button.LoadingButton(tr(lang, "Create"), f.Running, a.createNetwork).Key("net-create-submit").Disabled(f.Running)
 		})
 	})
 }
@@ -545,22 +557,23 @@ func (a *App) refreshNetworkDetail() {
 }
 
 func (a *App) networkDetailView() {
+	lang := a.lang.Peek()
 	d := &a.netDetail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		button.IconLabel("Back", "arrow-left", a.backToNetworks)
+		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToNetworks)
 		typography.Heading(d.Name, 3).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.Name)
 		ui.Spacer()
-		button.CopyButton("Copy ID", d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+		button.CopyButton(tr(lang, "Copy ID"), d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
 		ui.Show(func() bool { return !isBuiltinNetwork(d.Name.Get()) }, func() {
-			actionButton(false, actionRemove, "net-detail-remove", func() { a.askRemoveNetwork(d.ID.Get(), d.Name.Get()) })
+			a.actionButton(false, actionRemove, "net-detail-remove", func() { a.askRemoveNetwork(d.ID.Get(), d.Name.Get()) })
 		})
-		button.RefreshButton("Refresh", func() bool { return d.State.Get() == LoadLoading }, a.refreshNetworkDetail)
+		button.RefreshButton(tr(lang, "Refresh"), func() bool { return d.State.Get() == LoadLoading }, a.refreshNetworkDetail)
 	})
 
 	ui.Dynamic(func() {
 		switch d.State.Get() {
 		case LoadIdle, LoadLoading:
-			ui.Text("Loading network details…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Loading network details…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
 		case LoadError:
 			a.errorState("Could not inspect network", d.Err.Get(), d.ErrKind.Get() == docker.KindUnavailable, func() {
@@ -571,40 +584,40 @@ func (a *App) networkDetailView() {
 		}
 		ins := d.Inspect.Get()
 		layout.Panel(func() {
-			sectionHeading("Network details", "network")
+			a.sectionHeading("Network details", "network")
 			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					inspectRow("Name", ins.Name, false)
+					inspectRow(tr(lang, "Name"), ins.Name, false)
 					inspectRow("ID", ins.ID, true)
-					inspectRow("Driver", ins.Driver, false)
-					inspectRow("Scope", ins.Scope, false)
+					inspectRow(tr(lang, "Driver"), ins.Driver, false)
+					inspectRow(tr(lang, "Scope"), ins.Scope, false)
 					if len(ins.IPAM.Config) > 0 {
 						cfg := ins.IPAM.Config[0]
 						if cfg.Subnet.IsValid() {
-							inspectRow("Subnet", cfg.Subnet.String(), true)
+							inspectRow(tr(lang, "Subnet"), cfg.Subnet.String(), true)
 						}
 						if cfg.Gateway.IsValid() {
-							inspectRow("Gateway", cfg.Gateway.String(), true)
+							inspectRow(tr(lang, "Gateway"), cfg.Gateway.String(), true)
 						}
 					}
-					internal := "Off"
+					internal := tr(lang, "Off")
 					if ins.Internal {
-						internal = "On"
+						internal = tr(lang, "On")
 					}
-					inspectRow("Internal", internal, false)
-					ipv6 := "Off"
+					inspectRow(tr(lang, "Internal"), internal, false)
+					ipv6 := tr(lang, "Off")
 					if ins.EnableIPv6 {
-						ipv6 = "On"
+						ipv6 = tr(lang, "On")
 					}
 					inspectRow("IPv6", ipv6, false)
 					if !ins.Created.IsZero() {
-						inspectRow("Created", formatTime(ins.Created), false)
+						inspectRow(tr(lang, "Created"), formatTime(ins.Created), false)
 					}
 
 					ui.Box().Style(s.Height(6))
-					sectionHeading("Connected containers", "box")
+					a.sectionHeading("Connected containers", "box")
 					if len(ins.Containers) == 0 {
-						typography.Caption("No containers are connected to this network.")
+						typography.Caption(tr(lang, "No containers are connected to this network."))
 					} else {
 						cids := make([]string, 0, len(ins.Containers))
 						for cid := range ins.Containers {
@@ -635,7 +648,7 @@ func (a *App) networkDetailView() {
 									ui.Text(strings.Join(meta, " · ")).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 								}
 								ui.Spacer()
-								button.IconLabel("Disconnect", "unlink", func() { a.disconnectFromNetwork(netID, id, name) }).
+								button.IconLabel(tr(lang, "Disconnect"), "unlink", func() { a.disconnectFromNetwork(netID, id, name) }).
 									Key("net-disc:"+id).Disabled(a.netConnectBusy).
 									Style(s.Height(22), s.Padding(1, 6), s.FontSize(11.5), s.TextColor(s.Palette.Danger))
 							})
@@ -645,18 +658,18 @@ func (a *App) networkDetailView() {
 					// Connect an existing container to this network.
 					ui.Box().Style(s.Height(4))
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.TextInput(a.netConnectTarget).Placeholder("Container name or ID to connect").
+						ui.TextInput(a.netConnectTarget).Placeholder(tr(lang, "Container name or ID to connect")).
 							OnSubmit(func() { a.connectToNetwork(ins.ID) }).
 							Key("net-connect-target").Label("Connect container").
 							Style(s.Grow(1), s.Basis(0), s.MaxWidth(280), s.Background(s.Palette.Background), s.Padding(6, 10)).
 							Disabled(a.netConnectBusy)
-						button.LoadingButton("Connect", a.netConnectBusy, func() { a.connectToNetwork(ins.ID) }).
+						button.LoadingButton(tr(lang, "Connect"), a.netConnectBusy, func() { a.connectToNetwork(ins.ID) }).
 							Key("net-connect-btn").Disabled(a.netConnectBusy)
 					})
 
 					if len(ins.Labels) > 0 {
 						ui.Box().Style(s.Height(6))
-						sectionHeading("Labels", "tag")
+						a.sectionHeading("Labels", "tag")
 						keys := make([]string, 0, len(ins.Labels))
 						for k := range ins.Labels {
 							keys = append(keys, k)

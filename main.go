@@ -16,7 +16,7 @@ import (
 
 // version is the app version, matching mygo.json. Release builds may
 // override it with -ldflags "-X main.version=...".
-var version = "0.2.0"
+var version = "0.3.0"
 
 //go:embed resources/icon.png
 var appIcon []byte

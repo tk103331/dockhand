@@ -160,8 +160,9 @@ func (a *App) finishStoragePrune(freed uint64, ctrs, imgs, nets int, err error) 
 
 // storageView draws daemon system information, disk usage breakdown, and space reclamation.
 func (a *App) storageView() {
-	listToolbar("Storage", nil, a.storageState, a.RefreshStorage, func() {
-		button.LoadingButton("Reclaim space", a.storagePruning, a.askPruneStorage).
+	lang := a.lang.Peek()
+	a.listToolbar("Storage", nil, a.storageState, a.RefreshStorage, func() {
+		button.LoadingButton(tr(lang, "Reclaim space"), a.storagePruning, a.askPruneStorage).
 			Key("storage-prune").
 			Disabled(func() bool { return a.storagePruning.Get() || a.storageState.Get() != LoadLoaded })
 	})
@@ -169,9 +170,9 @@ func (a *App) storageView() {
 	ui.Dynamic(func() {
 		switch a.storageState.Get() {
 		case LoadIdle:
-			ui.Text("Storage usage has not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Storage usage has not been loaded yet.")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadLoading:
-			ui.Text("Calculating storage usage…").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Calculating storage usage…")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadError:
 			a.errorState("Could not load storage usage", a.storageErr.Get(), a.storageErrKind.Get() == docker.KindUnavailable, a.retry(pageStorage))
 		case LoadLoaded:
@@ -181,6 +182,7 @@ func (a *App) storageView() {
 }
 
 func (a *App) storageContent() {
+	lang := a.lang.Peek()
 	du := a.diskUsage.Get()
 	info := a.systemInfo.Get()
 	apiVersion := a.daemonAPI.Get()
@@ -201,21 +203,29 @@ func (a *App) storageContent() {
 			// Disk usage breakdown panel.
 			layout.Panel(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					sectionHeading("Disk usage", "hard-drive")
+					a.sectionHeading("Disk usage", "hard-drive")
 					ui.Spacer()
-					typography.Caption(fmt.Sprintf("Total %s · Reclaimable %s", formatBytes(du.TotalSize()), formatBytes(du.TotalReclaimable()))).Style(s.SingleLine(true))
+					summary := fmt.Sprintf("Total %s · Reclaimable %s", formatBytes(du.TotalSize()), formatBytes(du.TotalReclaimable()))
+					if lang == langZH {
+						summary = fmt.Sprintf("总计 %s · 可回收 %s", formatBytes(du.TotalSize()), formatBytes(du.TotalReclaimable()))
+					}
+					typography.Caption(summary).Style(s.SingleLine(true))
 				})
+				activeColTitle := "Active"
+				if lang == langZH {
+					activeColTitle = "活跃"
+				}
 				cols := []ui.TableColumn{
-					{Title: "Resource", MinWidth: 120},
-					{Title: "Total", Width: 72, Align: s.End},
-					{Title: "Active", Width: 72, Align: s.End},
-					{Title: "Size", Width: 100, Align: s.End},
-					{Title: "Reclaimable", Width: 112, Align: s.End},
+					{Title: tr(lang, "Resource"), MinWidth: 120},
+					{Title: tr(lang, "Total"), Width: 72, Align: s.End},
+					{Title: activeColTitle, Width: 72, Align: s.End},
+					{Title: tr(lang, "Size"), Width: 100, Align: s.End},
+					{Title: tr(lang, "Reclaimable"), Width: 112, Align: s.End},
 				}
 				data.DataTable("Disk usage", rows, func(r duRow) string { return r.name }, cols, func(r duRow, col int) {
 					switch col {
 					case 0:
-						ui.Text(r.name).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
+						ui.Text(tr(lang, r.name)).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
 					case 1:
 						ui.Text(fmt.Sprintf("%d", r.bucket.TotalCount)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					case 2:
@@ -235,38 +245,43 @@ func (a *App) storageContent() {
 }
 
 func (a *App) systemInfoPanel(info system.Info, apiVersion string) {
+	lang := a.lang.Peek()
 	layout.Panel(func() {
-		sectionHeading("Docker daemon", "server")
+		a.sectionHeading("Docker daemon", "server")
 		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			if info.ServerVersion != "" {
-				inspectRow("Engine", info.ServerVersion, false)
+				inspectRow(tr(lang, "Engine"), info.ServerVersion, false)
 			}
 			if apiVersion != "" {
-				inspectRow("API version", apiVersion, false)
+				inspectRow(tr(lang, "API version"), apiVersion, false)
 			}
 			if host := a.Host(); host != "" {
-				inspectRow("Endpoint", host, true)
+				inspectRow(tr(lang, "Endpoint"), host, true)
 			}
 			if info.OperatingSystem != "" {
 				inspectRow("OS", info.OperatingSystem, false)
 			}
 			if info.KernelVersion != "" {
-				inspectRow("Kernel", info.KernelVersion, true)
+				inspectRow(tr(lang, "Kernel"), info.KernelVersion, true)
 			}
 			if info.Architecture != "" {
-				inspectRow("Arch", info.Architecture, false)
+				inspectRow(tr(lang, "Arch"), info.Architecture, false)
 			}
 			if info.NCPU > 0 {
 				inspectRow("CPUs", fmt.Sprintf("%d", info.NCPU), false)
 			}
 			if info.MemTotal > 0 {
-				inspectRow("Memory", formatBytes(info.MemTotal), false)
+				inspectRow(tr(lang, "Memory"), formatBytes(info.MemTotal), false)
 			}
 			if info.Driver != "" {
-				inspectRow("Storage", info.Driver, false)
+				inspectRow(tr(lang, "Storage"), info.Driver, false)
 			}
 			if info.Containers > 0 || info.ContainersRunning > 0 {
-				inspectRow("Containers", fmt.Sprintf("%d running · %d paused · %d stopped", info.ContainersRunning, info.ContainersPaused, info.ContainersStopped), false)
+				ctrSummary := fmt.Sprintf("%d running · %d paused · %d stopped", info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)
+				if lang == langZH {
+					ctrSummary = fmt.Sprintf("%d 运行中 · %d 已暂停 · %d 已停止", info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)
+				}
+				inspectRow(tr(lang, "Containers"), ctrSummary, false)
 			}
 		})
 	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))

@@ -16,6 +16,7 @@ import (
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/icon"
+	"github.com/ELY-Open-Source/CrychicUI/input"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo"
@@ -31,7 +32,7 @@ const (
 )
 
 // containerListScript lists one directory in a running container in the
-// "link|type|size|mtime|name" format used by Kiri's container file browser.
+// "link|type|size|mtime|name" format used by Dockhand's container file tree.
 const containerListScript = `cd -- "$1" || exit 2
 for f in .* *; do
   case "$f" in .|..) continue;; esac
@@ -54,10 +55,25 @@ type fileEntry struct {
 	Mtime int64
 }
 
-// filesState holds the container Files tab state.
+// fileTreeRow is one flattened visible row in the expandable file tree.
+type fileTreeRow struct {
+	Index    int
+	Entry    fileEntry
+	FullPath string
+	Depth    int
+	Expanded bool
+	Loading  bool
+}
+
+// filesState holds the container Files tab state, including inline expandable
+// tree nodes, directory caches, filter query, and file preview.
 type filesState struct {
 	Path        *ui.Signal[string]
 	Entries     *ui.Signal[[]fileEntry]
+	Filter      *ui.Signal[string]
+	Expanded    *ui.Signal[map[string]bool]
+	Children    *ui.Signal[map[string][]fileEntry]
+	LoadingDirs *ui.Signal[map[string]bool]
 	State       *ui.Signal[LoadState]
 	Err         *ui.Signal[string]
 	Selected    *ui.Signal[string] // full path of previewed file
@@ -75,6 +91,10 @@ func newFilesState() filesState {
 	return filesState{
 		Path:        ui.NewSignal("/"),
 		Entries:     ui.NewSignalFunc([]fileEntry(nil), nil),
+		Filter:      ui.NewSignal(""),
+		Expanded:    ui.NewSignalFunc(map[string]bool{}, nil),
+		Children:    ui.NewSignalFunc(map[string][]fileEntry{}, nil),
+		LoadingDirs: ui.NewSignalFunc(map[string]bool{}, nil),
 		State:       ui.NewSignal(LoadIdle),
 		Err:         ui.NewSignal(""),
 		Selected:    ui.NewSignal(""),
@@ -111,6 +131,66 @@ func cleanContainerPath(p string) string {
 		return "/"
 	}
 	return c
+}
+
+// breadcrumbParts splits an absolute POSIX path into clickable ancestor segments.
+func breadcrumbParts(dir string) []struct{ Label, Path string } {
+	dir = cleanContainerPath(dir)
+	parts := []struct{ Label, Path string }{{Label: "/", Path: "/"}}
+	if dir == "/" {
+		return parts
+	}
+	cur := ""
+	for _, seg := range strings.Split(strings.TrimPrefix(dir, "/"), "/") {
+		if seg == "" {
+			continue
+		}
+		cur += "/" + seg
+		parts = append(parts, struct{ Label, Path string }{Label: seg, Path: cur})
+	}
+	return parts
+}
+
+// flattenFileTree builds the visible tree rows from rootDir, recursing into
+// expanded subdirectories and optionally filtering by filename substring.
+func flattenFileTree(
+	rootDir string,
+	rootEntries []fileEntry,
+	expanded map[string]bool,
+	children map[string][]fileEntry,
+	loading map[string]bool,
+	filter string,
+) []fileTreeRow {
+	rootDir = cleanContainerPath(rootDir)
+	q := strings.ToLower(strings.TrimSpace(filter))
+	var out []fileTreeRow
+
+	var walk func(parent string, entries []fileEntry, depth int)
+	walk = func(parent string, entries []fileEntry, depth int) {
+		for _, e := range entries {
+			full := path.Join(parent, e.Name)
+			isExp := e.Dir && expanded[full]
+			isLoad := e.Dir && loading[full]
+			match := q == "" || strings.Contains(strings.ToLower(e.Name), q) || strings.Contains(strings.ToLower(full), q)
+			if match {
+				out = append(out, fileTreeRow{
+					Index:    len(out),
+					Entry:    e,
+					FullPath: full,
+					Depth:    depth,
+					Expanded: isExp,
+					Loading:  isLoad,
+				})
+			}
+			if isExp {
+				if sub, ok := children[full]; ok {
+					walk(full, sub, depth+1)
+				}
+			}
+		}
+	}
+	walk(rootDir, rootEntries, 0)
+	return out
 }
 
 // parseContainerListing parses output from containerListScript into sorted
@@ -166,6 +246,9 @@ func (a *App) loadFiles(dir string) {
 	seq := f.Seq
 	gen := a.detailGen
 	f.Path.Set(dir)
+	f.Expanded.Set(map[string]bool{})
+	f.Children.Set(map[string][]fileEntry{})
+	f.LoadingDirs.Set(map[string]bool{})
 	f.Err.Set("")
 	if a.engine == nil {
 		f.State.Set(LoadError)
@@ -210,6 +293,54 @@ func (a *App) loadFiles(dir string) {
 			a.detail.files.Entries.Set(parseContainerListing(res.Output))
 			a.detail.files.State.Set(LoadLoaded)
 			a.detail.files.Err.Set("")
+		})
+	})
+}
+
+// toggleContainerTreeDir expands or collapses a subdirectory inline in the
+// container file tree, lazy-loading its children via Exec on first expand.
+func (a *App) toggleContainerTreeDir(dir string) {
+	d := &a.detail
+	f := &d.files
+	dir = cleanContainerPath(dir)
+	if f.Expanded.Peek()[dir] {
+		updateMap(f.Expanded, func(m map[string]bool) { delete(m, dir) })
+		return
+	}
+	updateMap(f.Expanded, func(m map[string]bool) { m[dir] = true })
+	if _, cached := f.Children.Peek()[dir]; cached {
+		return
+	}
+	if f.LoadingDirs.Peek()[dir] {
+		return
+	}
+	id := d.ID.Peek()
+	if id == "" || a.engine == nil {
+		return
+	}
+	seq := f.Seq
+	gen := a.detailGen
+	updateMap(f.LoadingDirs, func(m map[string]bool) { m[dir] = true })
+	engine := a.engine
+	timeout := a.timeout
+	a.runAsync(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		res, err := engine.Exec(ctx, id, []string{"sh", "-c", containerListScript, "sh", dir}, false)
+		a.post(func() {
+			if a.closed || gen != a.detailGen || seq != a.detail.files.Seq {
+				return
+			}
+			updateMap(a.detail.files.LoadingDirs, func(m map[string]bool) { delete(m, dir) })
+			if err != nil || res.ExitCode != 0 {
+				updateMap(a.detail.files.Expanded, func(m map[string]bool) { delete(m, dir) })
+				if err != nil {
+					a.notice.Set(notice{text: "Could not expand " + dir + ": " + docker.UserMessage(err), err: true})
+				}
+				return
+			}
+			entries := parseContainerListing(res.Output)
+			updateMap(a.detail.files.Children, func(m map[string][]fileEntry) { m[dir] = entries })
 		})
 	})
 }
@@ -314,114 +445,241 @@ func readTarFilePreview(r io.Reader, max int64) (text string, note string, err e
 	}
 }
 
-// filesSection draws the container filesystem browser and text preview pane.
+// fileTreeBreadcrumb renders clickable ancestor segments for the current directory.
+func fileTreeBreadcrumb(keyPrefix, curDir string, onNav func(string)) {
+	parts := breadcrumbParts(curDir)
+	ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Overflow(s.ClipX), s.Grow(1), s.Basis(0)).Children(func() {
+		for i, seg := range parts {
+			p := seg.Path
+			if i > 0 {
+				ui.Icon(icon.Must("chevron-right")).Style(s.Size(12, 12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			}
+			isLast := i == len(parts)-1
+			txtColor := s.Palette.TextMuted
+			if isLast {
+				txtColor = s.Palette.Text
+			}
+			button.Ghost(seg.Label, func() { onNav(p) }).
+				Key(keyPrefix+"-bc:"+p).
+				Style(s.Height(22), s.Padding(1, 5), s.Font("monospace"), s.FontSize(12), s.TextColor(txtColor), s.NoShrink(true)).
+				Tooltip(p)
+		}
+	})
+}
+
+// renderFileTreeRow renders one OrbStack/Finder-style flush-left tree row with
+// indentation, expand/collapse chevron, icon, name, modified date, size and kind.
+func renderFileTreeRow(
+	keyPrefix string,
+	lang string,
+	row fileTreeRow,
+	selectedPath string,
+	trailingSlash bool,
+	onToggleDir func(string),
+	onOpenDir func(string),
+	onSelectFile func(string),
+) {
+	fullPath := row.FullPath
+	e := row.Entry
+	isSelected := selectedPath == fullPath
+
+	rowBg := s.Transparent
+	if isSelected {
+		rowBg = s.Palette.Accent.Alpha(0.14)
+	} else if row.Index%2 == 1 {
+		rowBg = s.Palette.Background.Alpha(0.55)
+	}
+
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(3, 8), s.Radius(5), s.Background(rowBg)).Children(func() {
+		// Left section: indent + disclosure chevron + icon + left-aligned filename.
+		ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(4)).Children(func() {
+			if row.Depth > 0 {
+				ui.Box().Style(s.Width(float32(row.Depth*16)), s.NoShrink(true))
+			}
+			if e.Dir {
+				chev := "chevron-right"
+				if row.Expanded {
+					chev = "chevron-down"
+				}
+				button.IconButton("Toggle "+fullPath, chev, func() { onToggleDir(fullPath) }).
+					Key(keyPrefix+"-exp:"+fullPath).
+					Style(s.Size(18, 18), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted), s.NoShrink(true)).
+					Tooltip("Expand or collapse " + e.Name)
+			} else {
+				ui.Box().Style(s.Width(18), s.NoShrink(true))
+			}
+
+			glyph := "file-text"
+			iconCol := s.Palette.TextMuted
+			switch {
+			case e.Dir && row.Expanded:
+				glyph = "folder-open"
+				iconCol = s.Palette.Accent
+			case e.Dir:
+				glyph = "folder"
+				iconCol = s.Palette.Accent
+			case e.Link:
+				glyph = "link"
+				iconCol = s.Palette.TextMuted
+			}
+
+			label := e.Name
+			if e.Dir && trailingSlash {
+				label += "/"
+			}
+			if row.Loading {
+				label += " …"
+			}
+
+			// ButtonBase with Justify(Start) keeps icon + label flush left
+			// instead of centered in the middle of the column.
+			ui.ButtonBase().OnClick(func() {
+				if e.Dir {
+					onOpenDir(fullPath)
+				} else {
+					onSelectFile(fullPath)
+				}
+			}).Key(keyPrefix+":"+fullPath).Label(label).
+				Style(
+					s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(22),
+					s.Padding(0, 4), s.Radius(4),
+					s.Justify(s.Start), s.Align(s.Center), s.Gap(6),
+					s.Background(s.Transparent),
+				).Tooltip(fullPath).Children(func() {
+				ui.Icon(icon.Must(glyph)).Style(s.Size(14, 14), s.TextColor(iconCol), s.NoShrink(true))
+				nameStyle := s.Of(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0), s.TextAlign(s.Start))
+				if e.Dir {
+					nameStyle = s.Of(nameStyle, s.FontWeight(550))
+				}
+				if isSelected {
+					nameStyle = s.Of(nameStyle, s.TextColor(s.Palette.Accent), s.FontWeight(600))
+				}
+				ui.Text(label).Style(nameStyle)
+			})
+		})
+
+		// Right metadata columns: Date Modified, Size, Kind.
+		ui.Text(formatFileMtime(e.Mtime)).Style(s.Width(112), s.NoShrink(true), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"), s.SingleLine(true))
+		sizeStr := ""
+		if !e.Dir && !e.Link {
+			sizeStr = formatBytes(e.Size)
+		}
+		ui.Text(sizeStr).Style(s.Width(62), s.NoShrink(true), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"), s.TextAlign(s.End), s.SingleLine(true))
+		ui.Text(tr(lang, fileEntryKind(e))).Style(s.Width(50), s.NoShrink(true), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+	})
+}
+
+// filesSection draws the OrbStack/Finder-style container file tree and text preview pane.
 func (a *App) filesSection() {
+	lang := a.lang.Peek()
 	f := &a.detail.files
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		sectionHeading("Container files", "folder-open")
+		a.sectionHeading("Container files", "folder-open")
 		ui.Dynamic(func() {
-			cur := f.Path.Get()
-			ui.Text(cur).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(cur)
+			fileTreeBreadcrumb("files", f.Path.Get(), a.loadFiles)
 		})
-		ui.Spacer()
-		button.IconLabel("Root", "folder", func() { a.loadFiles("/") }).Key("files-root").Style(s.Height(28), s.Padding(2, 8))
-		button.IconLabel("Up", "arrow-up", func() {
+		input.SearchInput(f.Filter, input.SearchInputOptions{Placeholder: tr(lang, "Filter files")}).Key("files-filter").Style(s.Width(160), s.MinWidth(100))
+		button.IconLabel(tr(lang, "Root"), "folder", func() { a.loadFiles("/") }).Key("files-root").Style(s.Height(28), s.Padding(2, 8))
+		button.IconLabel(tr(lang, "Up"), "arrow-up", func() {
 			cur := cleanContainerPath(f.Path.Get())
 			if cur != "/" {
 				a.loadFiles(path.Dir(cur))
 			}
 		}).Key("files-up").Disabled(func() bool { return cleanContainerPath(f.Path.Get()) == "/" }).Style(s.Height(28), s.Padding(2, 8))
-		button.IconLabel("Upload", "upload", a.uploadFileToContainer).Key("files-upload").Style(s.Height(28), s.Padding(2, 8))
-		button.RefreshButton("Refresh files", func() bool { return f.State.Get() == LoadLoading }, func() { a.loadFiles(f.Path.Get()) }).Key("files-refresh").Style(s.Height(28), s.Padding(2, 8))
+		button.IconLabel(tr(lang, "Upload"), "upload", a.uploadFileToContainer).Key("files-upload").Style(s.Height(28), s.Padding(2, 8))
+		button.RefreshButton(tr(lang, "Refresh files"), func() bool { return f.State.Get() == LoadLoading }, func() { a.loadFiles(f.Path.Get()) }).Key("files-refresh").Style(s.Height(28), s.Padding(2, 8))
 	})
 
 	ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(10)).Children(func() {
-		// Left pane: directory listing.
+		// Left pane: expandable Finder-style file tree.
 		layout.Panel(func() {
 			ui.Dynamic(func() {
 				switch f.State.Get() {
 				case LoadIdle, LoadLoading:
-					ui.Text("Loading files…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(tr(lang, "Loading files…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					return
 				case LoadError:
 					ui.Text(f.Err.Get()).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
-					button.Solid("Retry files", func() { a.loadFiles(f.Path.Get()) })
+					button.Solid(tr(lang, "Retry files"), func() { a.loadFiles(f.Path.Peek()) })
 					return
 				}
 				entries := f.Entries.Get()
 				if len(entries) == 0 {
-					ui.Text("This directory is empty.").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(tr(lang, "This directory is empty.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					return
 				}
 				curDir := cleanContainerPath(f.Path.Get())
-				ui.List(entries, func(e fileEntry) string { return curDir + "/" + e.Name }, func(e fileEntry, _ ui.ListRow) {
-					fullPath := path.Join(curDir, e.Name)
-					glyph := "file-text"
-					if e.Dir {
-						glyph = "folder"
-					}
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(2, 4)).Children(func() {
-						ui.Icon(icon.Must(glyph)).Style(s.Size(14, 14), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-						label := e.Name
-						if e.Dir {
-							label += "/"
-						}
-						button.Ghost(label, func() {
-							if e.Dir {
-								a.loadFiles(fullPath)
-							} else {
-								a.previewFile(fullPath)
-							}
-						}).Key("file:"+fullPath).Style(s.Height(22), s.Padding(1, 4), s.Grow(1), s.Basis(0), s.TextAlign(s.Start), s.SingleLine(true), s.Ellipsis("…")).Tooltip(fullPath)
-						if !e.Dir {
-							ui.Text(formatBytes(e.Size)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-						}
-					})
+				rows := flattenFileTree(curDir, entries, f.Expanded.Get(), f.Children.Get(), f.LoadingDirs.Get(), f.Filter.Get())
+				sel := f.Selected.Get()
+
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 8, 4, 8), s.NoShrink(true), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+					typography.Caption(tr(lang, "Name")).Style(s.Grow(1), s.Basis(0), s.FontWeight(600))
+					typography.Caption(tr(lang, "Date Modified")).Style(s.Width(112), s.NoShrink(true), s.FontWeight(600))
+					typography.Caption(tr(lang, "Size")).Style(s.Width(62), s.NoShrink(true), s.TextAlign(s.End), s.FontWeight(600))
+					typography.Caption(tr(lang, "Kind")).Style(s.Width(50), s.NoShrink(true), s.FontWeight(600))
+				})
+				if len(rows) == 0 {
+					ui.Text(tr(lang, "No files match the filter.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.Padding(8))
+					return
+				}
+				ui.List(rows, func(r fileTreeRow) string { return r.FullPath }, func(r fileTreeRow, _ ui.ListRow) {
+					renderFileTreeRow("file", lang, r, sel, true, a.toggleContainerTreeDir, a.loadFiles, a.previewFile)
 				}).Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Label("Files")
 			})
-		}).Style(s.Grow(1), s.Basis(0), s.MinWidth(220), s.Height(s.Fill), s.Padding(8, 10), s.Gap(6))
+		}).Style(s.Grow(3), s.Basis(0), s.MinWidth(280), s.Height(s.Fill), s.Padding(8, 10), s.Gap(4))
 
-		// Right pane: file preview.
+		// Right pane: line-numbered file preview.
 		layout.Panel(func() {
 			ui.Dynamic(func() {
 				sel := f.Selected.Get()
 				if sel == "" {
-					ui.Text("Select a file to preview its contents.").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(tr(lang, "Select a file to preview its contents.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 					return
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				prevLoad := f.PreviewLoad.Get()
+				prevErr := f.PreviewErr.Get()
+				prevNote := f.PreviewNote.Get()
+				prevText := f.Preview.Get()
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.NoShrink(true), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 					typography.Caption(sel).Style(s.Font("monospace"), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(sel)
-					button.IconLabel("Download", "download", func() { a.downloadContainerFile(sel) }).Key("files-download").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-					ui.Show(func() bool { return f.PreviewLoad.Get() == LoadLoaded && f.PreviewNote.Get() == "" }, func() {
-						button.CopyButton("Copy", f.Preview, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-					})
+					button.IconLabel(tr(lang, "Download"), "download", func() { a.downloadContainerFile(sel) }).Key("files-download").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+					if prevLoad == LoadLoaded && prevNote == "" {
+						button.CopyButton(tr(lang, "Copy"), prevText, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+					}
 				})
-				switch f.PreviewLoad.Get() {
+				switch prevLoad {
 				case LoadLoading:
-					ui.Text("Loading file…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(tr(lang, "Loading file…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 				case LoadError:
-					ui.Text(f.PreviewErr.Get()).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
+					ui.Text(prevErr).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
 				case LoadLoaded:
-					if note := f.PreviewNote.Get(); note != "" {
-						ui.Text(note).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
+					if prevNote != "" {
+						ui.Text(prevNote).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
 						return
 					}
-					text := f.Preview.Get()
-					if text == "" {
-						ui.Text("(empty file)").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					if prevText == "" {
+						ui.Text(tr(lang, "(empty file)")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 						return
 					}
-					lines := strings.Split(text, "\n")
-					ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
-							for _, ln := range lines {
-								ui.Text(ln).Style(s.Font("monospace"), s.FontSize(11.5))
-							}
-						})
-					})
+					renderCodePreview(prevText)
 				}
 			})
-		}).Style(s.Grow(1), s.Basis(0), s.MinWidth(220), s.Height(s.Fill), s.Padding(8, 10), s.Gap(6))
+		}).Style(s.Grow(2), s.Basis(0), s.MinWidth(220), s.Height(s.Fill), s.Padding(8, 10), s.Gap(6))
+	})
+}
+
+// renderCodePreview displays a text file with subtle right-aligned line numbers.
+func renderCodePreview(text string) {
+	lines := strings.Split(text, "\n")
+	ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+			for i, ln := range lines {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
+					ui.Text(strconv.Itoa(i+1)).Style(s.Width(32), s.NoShrink(true), s.Font("monospace"), s.FontSize(11), s.TextAlign(s.End), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"))
+					ui.Text(ln).Style(s.Font("monospace"), s.FontSize(11.5), s.Grow(1), s.Basis(0))
+				})
+			}
+		})
 	})
 }
 

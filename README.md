@@ -31,11 +31,12 @@ on the GPU with [MyGo](https://github.com/egoist/mygo)'s native `ui` package and
 [CrychicUI](https://github.com/ELY-Open-Source/CrychicUI) widgets. It is one Go
 binary — no webview, no Electron, no `docker` CLI.
 
-> **Status: 0.2.0.** Covers containers, Compose stacks, images, volumes,
-> networks, live events, storage disk usage, multi-daemon/context switching,
-> menu bar tray controls, and a seven-tab container detail view (overview,
-> logs, live stats, interactive shell, file browser, processes, and filesystem
-> changes).
+> **Status: 0.3.0.** Covers containers, Compose stacks (with aggregated logs),
+> images (grouped layers & files), volumes (with files), build cache, networks,
+> live events, storage disk usage, multi-daemon/context switching, `Cmd/Ctrl+K`
+> Quick Jump, full EN/中文 switching, menu bar tray controls, and a seven-tab
+> container detail view (overview, logs, 2×2 live stats, interactive shell,
+> expandable file tree, processes, and filesystem changes).
 
 ## Screenshots
 

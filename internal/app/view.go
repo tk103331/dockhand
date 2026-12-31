@@ -31,20 +31,45 @@ func (a *App) view() {
 		})
 		a.statusBar()
 	})
-	a.confirmDialog()
-	a.createDialog()
-	a.renameDialog()
-	a.commitDialog()
-	a.updateDialog()
-	a.volumeCreateDialog()
-	a.networkCreateDialog()
-	a.imageTagDialog()
-	a.endpointDialog()
+	ui.DynamicOn(a.lang.Get, func(string) {
+		a.confirmDialog()
+		a.createDialog()
+		a.renameDialog()
+		a.commitDialog()
+		a.updateDialog()
+		a.volumeCreateDialog()
+		a.networkCreateDialog()
+		a.imageTagDialog()
+		a.pullDialog()
+		a.endpointDialog()
+		a.commandPaletteDialog()
+	})
 
-	// Global keyboard shortcuts: Cmd/Ctrl+R refreshes the active view;
-	// Escape returns from detail views when no modal is open.
+	// Global keyboard shortcuts: Cmd/Ctrl+K quick jump, Cmd/Ctrl+N run container,
+	// Cmd/Ctrl+R refresh, Cmd/Ctrl+1..8 switch pages, Escape back.
+	ui.Shortcut(ui.Cmd, ui.KeyK, a.openCommandPalette)
+	ui.Shortcut(ui.Cmd, ui.KeyN, func() {
+		if !a.hasOpenDialog() {
+			a.openCreateForm()
+		}
+	})
 	ui.Shortcut(ui.Cmd, ui.KeyR, a.refreshActiveView)
+	ui.Shortcut(ui.Cmd, ui.Key1, func() { a.shortcutNavigate(pageContainers) })
+	ui.Shortcut(ui.Cmd, ui.Key2, func() { a.shortcutNavigate(pageCompose) })
+	ui.Shortcut(ui.Cmd, ui.Key3, func() { a.shortcutNavigate(pageImages) })
+	ui.Shortcut(ui.Cmd, ui.Key4, func() { a.shortcutNavigate(pageVolumes) })
+	ui.Shortcut(ui.Cmd, ui.Key5, func() { a.shortcutNavigate(pageBuilds) })
+	ui.Shortcut(ui.Cmd, ui.Key6, func() { a.shortcutNavigate(pageNetworks) })
+	ui.Shortcut(ui.Cmd, ui.Key7, func() { a.shortcutNavigate(pageEvents) })
+	ui.Shortcut(ui.Cmd, ui.Key8, func() { a.shortcutNavigate(pageStorage) })
 	ui.Shortcut(0, ui.KeyEscape, a.escapeBack)
+}
+
+func (a *App) shortcutNavigate(p Page) {
+	if a.hasOpenDialog() {
+		return
+	}
+	a.navigate(p)
 }
 
 func (a *App) hasOpenDialog() bool {
@@ -56,7 +81,9 @@ func (a *App) hasOpenDialog() bool {
 		a.volCreate.Open.Get() ||
 		a.netCreate.Open.Get() ||
 		a.imgTag.Open.Get() ||
-		a.endpointDlg.Open.Get()
+		a.pullDlgOpen.Get() ||
+		a.endpointDlg.Open.Get() ||
+		a.palette.Open.Get()
 }
 
 func (a *App) refreshActiveView() {
@@ -92,14 +119,20 @@ func (a *App) escapeBack() {
 	}
 }
 
-// mainPane draws the active page below the sidebar. DynamicOn keeps the
-// page view untracked so signals read while building one page's widgets do
-// not rebuild the whole pane; each page manages its own reactivity.
+type pageLang struct {
+	page Page
+	lang string
+}
+
+// mainPane draws the active page below the sidebar. DynamicOn tracks both
+// active page and UI language so switching EN/中文 re-renders every view cleanly.
 func (a *App) mainPane() {
-	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16, 16), style.Gap(12)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(14, 18), style.Gap(8)).Children(func() {
 		a.noticeView()
-		ui.DynamicOn(a.page.Get, func(p Page) {
-			switch p {
+		ui.DynamicOn(func() pageLang {
+			return pageLang{page: a.page.Get(), lang: a.lang.Get()}
+		}, func(pl pageLang) {
+			switch pl.page {
 			case pageCompose:
 				a.composeView()
 			case pageDetail:
@@ -112,6 +145,8 @@ func (a *App) mainPane() {
 				a.volumesView()
 			case pageVolumeDetail:
 				a.volumeDetailView()
+			case pageBuilds:
+				a.buildsView()
 			case pageNetworks:
 				a.networksView()
 			case pageNetworkDetail:
@@ -146,65 +181,92 @@ func (a *App) cycleTheme() {
 	a.persistSettings()
 }
 
-func themeGlyphAndLabel(src mygo.ThemeSource) (glyph, tip string) {
+func themeGlyphAndLabel(src mygo.ThemeSource) (glyph, label, tip string) {
 	switch src {
 	case mygo.ThemeLight:
-		return "sun", "Theme: Light (click for Dark)"
+		return "sun", "Light", "Theme: Light (click for Dark)"
 	case mygo.ThemeDark:
-		return "moon", "Theme: Dark (click for System)"
+		return "moon", "Dark", "Theme: Dark (click for System)"
 	default:
-		return "monitor", "Theme: System (click for Light)"
+		return "monitor", "Auto", "Theme: System (click for Light)"
 	}
 }
 
 // SidebarItem accepts live count badges and Sidebar reports selection
 // changes so navigate can clean up streams when switching pages.
 func (a *App) sidebar() {
-	side := ui.Column().Style(style.Width(180), style.NoShrink(true), style.Height(style.Fill), style.Padding(10, 8), style.Gap(8), style.Background(style.Palette.Surface))
+	side := ui.Column().Style(style.Width(196), style.NoShrink(true), style.Height(style.Fill), style.Padding(12, 10, 8, 10), style.Gap(8), style.Background(style.Palette.Surface))
 	side.Children(func() {
-		ui.Row().Style(style.Padding(2, 8, 2, 8), style.Align(style.Center), style.Gap(4)).Children(func() {
-			ui.Icon(icon.Must("anchor")).Style(style.Size(20, 20), style.TextColor(style.Palette.Accent))
-			typography.Heading("Dockhand", 4).Style(style.SingleLine(true))
+		// Brand header: uses the exact app icon (resources/icon.png) so the
+		// Dock icon, tray icon, README logo and in-app logo stay identical.
+		ui.Row().Style(style.Padding(2, 6, 4, 6), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+			if a.logoBitmap != nil {
+				ui.Image(a.logoBitmap).Style(style.Size(26, 26), style.NoShrink(true))
+			} else {
+				ui.Icon(icon.Must("box")).Style(style.Size(22, 22), style.TextColor(style.Palette.Accent), style.NoShrink(true))
+			}
+			typography.Heading("Dockhand", 4).Style(style.SingleLine(true), style.FontWeight(700))
 			ui.Spacer()
-			ui.Dynamic(func() {
-				langTip := "Switch language to 简体中文"
-				if a.lang.Get() == langZH {
-					langTip = "Switch language to English"
-				}
-				button.IconButton("Toggle language", "languages", a.toggleLang).Key("lang-toggle").Style(style.Size(24), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(langTip)
-			})
-			ui.Dynamic(func() {
-				glyph, tip := themeGlyphAndLabel(a.themeSource.Get())
-				button.IconButton("Toggle theme", glyph, a.cycleTheme).Key("theme-toggle").Style(style.Size(24), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(tip)
-			})
+			button.IconButton("Quick Jump", "search", a.openCommandPalette).Key("sidebar-search").
+				Style(style.Size(24), style.BorderWidth(0), style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted)).
+				Tooltip("Quick Jump (⌘K / Ctrl+K)")
 		})
 		// The detail pages keep their own selection values ("detail", etc.), which
 		// no sidebar item matches, so clicking "Containers" to go back fires
 		// OnChange (a click on an already-selected item is otherwise a no-op).
-		ui.DynamicOn(a.lang.Get, func(lang string) {
-			sb := ui.Sidebar(a.sidebarSel, func() {
-				ui.SidebarSection("Docker", nil, func() {
-					ui.SidebarItem(string(pageContainers), icon.Must("box"), tr(lang, "Containers")).Children(func() {
-						a.sidebarCount(a.containersState, func() int { return len(a.containers.Get()) })
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+			ui.DynamicOn(a.lang.Get, func(lang string) {
+				sb := ui.Sidebar(a.sidebarSel, func() {
+					ui.SidebarSection("Docker", nil, func() {
+						ui.SidebarItem(string(pageContainers), icon.Must("box"), tr(lang, "Containers")).Children(func() {
+							a.sidebarCount(a.containersState, func() int { return len(a.containers.Get()) })
+						})
+						ui.SidebarItem(string(pageCompose), icon.Must("boxes"), tr(lang, "Compose")).Children(func() {
+							a.sidebarCount(a.containersState, func() int { return len(composeProjectsOf(a.containers.Get())) })
+						})
+						ui.SidebarItem(string(pageImages), icon.Must("layers"), tr(lang, "Images")).Children(func() {
+							a.sidebarCount(a.imagesState, func() int { return len(imageRowsOf(a.images.Get())) })
+						})
+						ui.SidebarItem(string(pageVolumes), icon.Must("database"), tr(lang, "Volumes")).Children(func() {
+							a.sidebarCount(a.volumesState, func() int { return len(a.volumes.Get()) })
+						})
+						ui.SidebarItem(string(pageBuilds), icon.Must("hammer"), tr(lang, "Builds")).Children(func() {
+							a.sidebarCount(a.buildsState, func() int { return len(a.builds.Get()) })
+						})
+						ui.SidebarItem(string(pageNetworks), icon.Must("network"), tr(lang, "Networks")).Children(func() {
+							a.sidebarCount(a.networksState, func() int { return len(a.networks.Get()) })
+						})
+						ui.SidebarItem(string(pageEvents), icon.Must("activity"), tr(lang, "Events"))
+						ui.SidebarItem(string(pageStorage), icon.Must("hard-drive"), tr(lang, "Storage"))
 					})
-					ui.SidebarItem(string(pageCompose), icon.Must("boxes"), tr(lang, "Compose")).Children(func() {
-						a.sidebarCount(a.containersState, func() int { return len(composeProjectsOf(a.containers.Get())) })
-					})
-					ui.SidebarItem(string(pageImages), icon.Must("layers"), tr(lang, "Images")).Children(func() {
-						a.sidebarCount(a.imagesState, func() int { return len(imageRowsOf(a.images.Get())) })
-					})
-					ui.SidebarItem(string(pageVolumes), icon.Must("database"), tr(lang, "Volumes")).Children(func() {
-						a.sidebarCount(a.volumesState, func() int { return len(a.volumes.Get()) })
-					})
-					ui.SidebarItem(string(pageNetworks), icon.Must("network"), tr(lang, "Networks")).Children(func() {
-						a.sidebarCount(a.networksState, func() int { return len(a.networks.Get()) })
-					})
-					ui.SidebarItem(string(pageEvents), icon.Must("activity"), tr(lang, "Events"))
-					ui.SidebarItem(string(pageStorage), icon.Must("hard-drive"), tr(lang, "Storage"))
+				}).Style(style.Grow(1), style.Width(style.Fill)).Label("Views")
+				sb.OnChange(func() {
+					a.navigate(Page(a.sidebarSel.Get()))
 				})
-			}).Style(style.Grow(1)).Label("Views")
-			sb.OnChange(func() {
-				a.navigate(Page(a.sidebarSel.Get()))
+			})
+		})
+
+		// Sidebar footer: language and theme switches sit below the navigation
+		// list so the brand title at the top never truncates.
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 4, 0, 4), style.Gap(4), style.Align(style.Center), style.BorderColor(style.Palette.Border), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+			ui.Dynamic(func() {
+				langLabel := "EN"
+				langTip := "Switch language to 简体中文"
+				if a.lang.Get() == langZH {
+					langLabel = "中文"
+					langTip = "Switch language to English"
+				}
+				button.IconLabel(langLabel, "languages", a.toggleLang).Key("lang-toggle").Label("Toggle language").
+					Style(style.Height(26), style.Padding(2, 6), style.FontSize(11.5), style.BorderWidth(0), style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted)).
+					Tooltip(langTip)
+			})
+			ui.Spacer()
+			ui.Dynamic(func() {
+				lang := a.lang.Get()
+				glyph, label, tip := themeGlyphAndLabel(a.themeSource.Get())
+				button.IconLabel(tr(lang, label), glyph, a.cycleTheme).Key("theme-toggle").Label("Toggle theme").
+					Style(style.Height(26), style.Padding(2, 6), style.FontSize(11.5), style.BorderWidth(0), style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted)).
+					Tooltip(tip)
 			})
 		})
 	})
@@ -250,12 +312,18 @@ func (a *App) statusBar() {
 				display.StatusBadge(tr(lang, "Connecting…"), false).Style(style.AlignSelf(style.Center))
 			}
 			if host := a.Host(); host != "" {
-				ui.Text("Docker daemon: "+host).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(host)
+				if engineLabel := friendlyDaemonName(host, a.systemInfo.Get().OperatingSystem); engineLabel != "" {
+					display.Badge(engineLabel, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(style.AlignSelf(style.Center), style.Padding(1, 6))
+				}
+				ui.Text(tr(lang, "Docker daemon")+": "+host).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(host)
 			}
 		})
 		button.IconButton("Switch daemon", "arrow-left-right", a.openEndpointSwitcher).Key("switch-daemon").Style(style.Size(22), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip("Switch Docker daemon or context")
 		ui.Spacer()
-		choice.Toggle("Auto-refresh", a.autoRefresh).Key("auto-refresh").OnChange(a.persistSettings).Style(style.NoShrink(true))
+		ui.Dynamic(func() {
+			lang := a.lang.Get()
+			choice.Toggle(tr(lang, "Auto-refresh"), a.autoRefresh).Key("auto-refresh").OnChange(a.persistSettings).Style(style.NoShrink(true))
+		})
 		typography.Caption("Dockhand v" + a.version).Style(style.SingleLine(true))
 	})
 }
@@ -279,7 +347,7 @@ func (a *App) noticeView() {
 		row.Children(func() {
 			ui.Icon(icon.Must(mark)).Style(style.Size(16, 16), style.TextColor(color))
 			ui.Text(n.text).Style(style.FontSize(12.5), style.Grow(1), style.Basis(0))
-			button.Ghost("Dismiss", func() {
+			button.Ghost(tr(a.lang.Peek(), "Dismiss"), func() {
 				a.notice.Set(notice{})
 			}).Style(style.Height(22), style.Padding(2, 8), style.FontSize(11.5))
 		})
@@ -289,25 +357,26 @@ func (a *App) noticeView() {
 // errorState renders a load failure with the daemon endpoint, the resolved
 // socket path and a Retry button.
 func (a *App) errorState(title, msg string, unreachable bool, retry func()) {
+	lang := a.lang.Peek()
 	if unreachable {
 		title = "Docker daemon unreachable"
 	}
 	layout.Panel(func() {
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Icon(icon.Must("triangle-alert")).Style(style.Size(18, 18), style.TextColor(style.Palette.Danger))
-			typography.Heading(title, 4).Style(style.TextColor(style.Palette.Danger), style.SingleLine(true))
+			typography.Heading(tr(lang, title), 4).Style(style.TextColor(style.Palette.Danger), style.SingleLine(true))
 		})
 		if msg != "" {
 			ui.Text(msg).Style(style.FontSize(12.5), style.MaxWidth(640), style.LineHeight(1.35))
 		}
 		if host := a.Host(); host != "" {
-			ui.Text("Daemon endpoint: "+host).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(host)
+			ui.Text(tr(lang, "Daemon endpoint: ")+host).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(host)
 			if path := socketPath(host); path != host {
-				ui.Text("Socket: "+path).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(path)
+				ui.Text(tr(lang, "Socket: ")+path).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(path)
 			}
 		}
 		ui.Row().Style(style.Gap(8)).Children(func() {
-			button.Solid("Retry", retry)
+			button.Solid(tr(lang, "Retry"), retry)
 		})
 	}).Style(style.Width(style.Fill), style.MaxWidth(700), style.NoShrink(true))
 }
@@ -326,7 +395,7 @@ func (a *App) stateText(state container.ContainerState) {
 	case "":
 		label = "unknown"
 	}
-	display.Badge(label, display.BadgeOptions{Variant: variant}).Style(style.AlignSelf(style.Center), style.Padding(1, 6))
+	display.Badge(tr(a.lang.Peek(), label), display.BadgeOptions{Variant: variant}).Style(style.AlignSelf(style.Center), style.Padding(1, 6))
 }
 
 // compactWindow changes only when the window crosses the layout breakpoint.
@@ -336,25 +405,131 @@ func compactWindow() *ui.Memo[bool] {
 }
 
 // listToolbar keeps the search field mounted across refreshes and filter edits.
-func listToolbar(title string, filter *ui.Signal[string], state *ui.Signal[LoadState], refresh, actions func()) {
+func (a *App) listToolbar(title string, filter *ui.Signal[string], state *ui.Signal[LoadState], refresh, actions func()) {
+	lang := a.lang.Peek()
 	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(8)).Children(func() {
-		typography.Heading(title, 3).Style(style.SingleLine(true), style.NoShrink(true))
+		typography.Heading(tr(lang, title), 3).Style(style.SingleLine(true), style.NoShrink(true))
 		ui.Spacer()
 		if filter != nil {
-			input.SearchInput(filter, input.SearchInputOptions{Placeholder: "Filter " + strings.ToLower(title)}).Style(style.Width(220), style.MinWidth(110))
+			ph := tr(lang, "Filter "+strings.ToLower(title))
+			input.SearchInput(filter, input.SearchInputOptions{Placeholder: ph}).Style(style.Width(200), style.MinWidth(120))
 		}
 		if actions != nil {
 			actions()
 		}
-		button.RefreshButton("Refresh", func() bool { return state.Get() == LoadLoading }, refresh)
+		button.RefreshButton(tr(lang, "Refresh"), func() bool { return state.Get() == LoadLoading }, refresh)
 	})
 }
 
 // sectionHeading pairs the card title with its Lucide symbol.
-func sectionHeading(title, glyph string) {
+func (a *App) sectionHeading(title, glyph string) {
 	ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
 		ui.Icon(icon.Must(glyph)).Style(style.Size(16, 16), style.TextColor(style.Palette.Accent))
-		typography.Heading(title, 5).Style(style.SingleLine(true))
+		typography.Heading(tr(a.lang.Peek(), title), 5).Style(style.SingleLine(true))
+	})
+}
+
+// tableControlBar renders a single compact, fixed-height bar directly above a
+// data table combining Select All, count/size metadata, and inline bulk actions
+// so selecting rows never jumps the table vertically.
+func (a *App) tableControlBar(
+	selectKey string,
+	visibleKeys []string,
+	selected *ui.Signal[map[string]bool],
+	countLabel string,
+	extraMeta string,
+	selectedCount func() int,
+	bulkBusy *ui.Signal[bool],
+	busyText string,
+	bulkActions func(),
+) {
+	lang := a.lang.Peek()
+	ui.Dynamic(func() {
+		n := 0
+		if selectedCount != nil {
+			n = selectedCount()
+		}
+		busy := bulkBusy != nil && bulkBusy.Get()
+		bg := style.Palette.Surface
+		border := style.Palette.Border
+		if n > 0 {
+			bg = style.Palette.Accent.Alpha(0.10)
+			border = style.Palette.Accent.Alpha(0.32)
+		}
+		ui.Row().Style(
+			style.Width(style.Fill), style.MinHeight(38), style.NoShrink(true),
+			style.Padding(6, 10), style.Radius(8), style.Gap(8),
+			style.Align(style.Center),
+			style.Background(bg), style.BorderWidth(1), style.BorderColor(border),
+		).Children(func() {
+			if len(visibleKeys) > 0 && selected != nil {
+				a.selectAllControl(selectKey, visibleKeys, selected)
+				ui.Box().Style(style.Width(1), style.Height(14), style.AlignSelf(style.Center), style.NoShrink(true), style.Background(style.Palette.Border))
+			}
+			typography.Caption(countLabel).Style(style.AlignSelf(style.Center), style.NoShrink(true))
+			if extraMeta != "" {
+				typography.Caption(extraMeta).Style(style.AlignSelf(style.Center), style.NoShrink(true))
+			}
+			ui.Spacer()
+			if n > 0 {
+				display.Badge(trSelected(lang, n), display.BadgeOptions{Variant: display.BadgeNeutral}).Style(style.AlignSelf(style.Center), style.NoShrink(true))
+				if busy {
+					typography.Caption(tr(lang, busyText)).Style(style.AlignSelf(style.Center), style.NoShrink(true))
+				} else if bulkActions != nil {
+					bulkActions()
+				}
+			}
+		})
+	})
+}
+
+// selectAllControl renders a tri-state "Select all" / "Deselect all" toggle
+// for the currently visible selectable row keys in a table.
+func (a *App) selectAllControl(key string, visibleKeys []string, selected *ui.Signal[map[string]bool]) {
+	if len(visibleKeys) == 0 {
+		return
+	}
+	lang := a.lang.Peek()
+	keys := append([]string(nil), visibleKeys...)
+	ui.Dynamic(func() {
+		sel := selected.Get()
+		matched := 0
+		for _, k := range keys {
+			if sel[k] {
+				matched++
+			}
+		}
+		allSelected := matched == len(keys)
+		glyph := "square"
+		col := style.Palette.TextMuted
+		label := tr(lang, "Select all")
+		if allSelected {
+			glyph = "square-check"
+			col = style.Palette.Accent
+			label = tr(lang, "Deselect all")
+		} else if matched > 0 {
+			glyph = "square-minus"
+			col = style.Palette.Accent
+		}
+		button.IconLabel(label, glyph, func() {
+			if allSelected {
+				updateMap(selected, func(m map[string]bool) {
+					for _, k := range keys {
+						delete(m, k)
+					}
+				})
+			} else {
+				updateMap(selected, func(m map[string]bool) {
+					for _, k := range keys {
+						m[k] = true
+					}
+				})
+			}
+		}).Key(key).Style(
+			style.Height(26), style.AlignSelf(style.Center), style.Padding(2, 6), style.Gap(5),
+			style.FontSize(11.5), style.BorderWidth(0),
+			style.Background(style.Transparent), style.TextColor(col),
+		)
 	})
 }
 

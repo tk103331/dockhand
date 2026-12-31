@@ -100,14 +100,32 @@ func TestContainersRunDialogCreatesAndOpensDetail(t *testing.T) {
 	click(t, tt, "Command")
 	tt.Type("sleep 60")
 	tt.Frame()
-	click(t, tt, "Environment variables")
-	tt.Type("A=1\nB=2")
-	tt.Frame()
-	click(t, tt, "Port mappings")
-	tt.Type("8080:80\n9090:90/udp")
+	// Add structured environment variables (A=1, B=2).
+	click(t, tt, "Add variable")
+	click(t, tt, "Add variable")
+	envRows := a.create.EnvRows.Get()
+	if len(envRows) != 2 {
+		t.Fatalf("env rows = %d, want 2", len(envRows))
+	}
+	envRows[0].Key.Set("A")
+	envRows[0].Value.Set("1")
+	envRows[1].Key.Set("B")
+	envRows[1].Value.Set("2")
+	// Add structured port mappings (8080:80/tcp, 9090:90/udp).
+	click(t, tt, "Add port")
+	click(t, tt, "Add port")
+	portRows := a.create.PortRows.Get()
+	if len(portRows) != 2 {
+		t.Fatalf("port rows = %d, want 2", len(portRows))
+	}
+	portRows[0].Host.Set("8080")
+	portRows[0].Container.Set("80")
+	portRows[1].Host.Set("9090")
+	portRows[1].Container.Set("90")
+	portRows[1].Protocol.Set("udp")
 	tt.Frame()
 	if a.create.Image.Get() != "alpine:latest" || a.create.Name.Get() != "myalpine" ||
-		a.create.Command.Get() != "sleep 60" || a.create.Env.Get() != "A=1\nB=2" || a.create.Ports.Get() != "8080:80\n9090:90/udp" {
+		a.create.Command.Get() != "sleep 60" {
 		t.Fatalf("form fields = %+v", a.create)
 	}
 	click(t, tt, "Auto-start") // uncheck

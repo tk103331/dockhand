@@ -4,6 +4,58 @@ All notable changes to Dockhand are documented in this file. The section of
 the current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.3.0
+
+### Highlights
+
+- **OrbStack-inspired Docker experience**:
+  - **Container Overview**: `.orb.local` domain links (`dev.orbstack.domains`,
+    `<service>.<project>.orb.local`, `<name>.orb.local`), primary container IP,
+    structured **Port Forwards** table, healthcheck status badges, clickable
+    cross-links to Image / Volume / Network details, **Clone** container, and
+    one-click **Copy `docker run`** / **Copy `docker exec`**.
+  - **Live 2×2 Stats Grid**: equal-height live area+line charts for CPU,
+    Memory, Network throughput (B/s), and Block I/O throughput (B/s) with
+    pointer hover scrubbing, plus a dedicated Memory limit meter & PIDs bar.
+  - **Builds (Build Cache) view**: inspect Docker BuildKit cache records with
+    search, usage filter (`All` / `In Use` / `Unused` / `Shared`), step detail
+    drawer, and one-click **Prune**.
+  - **Grouped Image Layers & Runtime Summary**: separates **Added in this
+    image** vs **From base image** layers with proportional size bars, `Config`
+    tags for metadata steps, and a **How it runs** runtime configuration panel,
+    plus **Pull update**.
+  - **Finder-style Expandable File Tree**: flush-left expandable directory tree
+    with lazy-loaded subfolders, clickable breadcrumbs, filter box,
+    `Name / Date Modified / Size / Kind` columns, and line-numbered text preview
+    — now available across **Container Detail**, **Volume Detail**, and
+    **Image Detail**.
+  - **Compose Aggregated Logs & Quick Actions**: combined stack logs drawer
+    with `[service]` prefixes, **Copy path**, and **Open folder**.
+  - **Interactive Shell Selector**: switch shell binary (`/bin/sh`, `/bin/bash`,
+    `/bin/zsh`, `/bin/ash`) directly inside the Shell tab.
+- **Upgraded Modals & Quick Jump**:
+  - **Quick Jump (`Cmd/Ctrl+K`)**: wide 640px command palette with flush-left
+    rows, active selection highlight, mouse hover sync, and `↑`/`↓`/`Enter`
+    keyboard navigation across containers, logs, shells, images, volumes,
+    networks, pages, and actions.
+  - **Pull / Search Hub Modal**: moved image pull and Docker Hub search into a
+    dedicated modal dialog with a compact background banner while pulling.
+  - **Upgraded Run Container Modal**: direct image input plus **Local** image
+    picker and **Hub** search, structured dynamic rows for **Environment
+    variables**, **Port mappings** (host/container/protocol), and **Volume
+    mounts** (with native host folder browser and `rw`/`ro` selector), each
+    supporting instant **Form ↔ Raw** paste mode switching.
+- **Table & Selection Polish**:
+  - Compact single-row **table control bar** above Containers, Images, Volumes,
+    and Networks combining tri-state **Select all / Deselect all**, item count,
+    total size, and inline bulk actions without layout shift.
+  - Added `In Use` / `Unused` usage badges & filters on Images and Volumes, and
+    a `Subnet` column on Networks.
+- **Complete Bilingual Support (English / 简体中文)**:
+  - Live EN/ZH switching across every view, table header, status badge, detail
+    tab, filter dropdown, modal dialog, confirmation alert, Quick Jump (with
+    bilingual keyword matching), and system tray menu.
+
 ## 0.2.0
 
 ### Highlights

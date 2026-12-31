@@ -44,7 +44,12 @@ func (a *App) updateTrayMenu() {
 // buildTrayMenuItems constructs the menu bar items reflecting daemon status
 // and containers with quick Start/Stop controls, matching Kiri's tray UX.
 func (a *App) buildTrayMenuItems() []*mygo.MenuItem {
-	statusLabel := "Docker: Connecting…"
+	lang := a.lang.Peek()
+	engineName := friendlyDaemonName(a.Host(), a.systemInfo.Peek().OperatingSystem)
+	if engineName == "" {
+		engineName = "Docker"
+	}
+	statusLabel := engineName + ": " + tr(lang, "Connecting…")
 	switch a.daemonState.Peek() {
 	case DaemonConnected:
 		running := 0
@@ -53,16 +58,24 @@ func (a *App) buildTrayMenuItems() []*mygo.MenuItem {
 				running++
 			}
 		}
-		statusLabel = fmt.Sprintf("Docker: Connected (%d running)", running)
+		if lang == langZH {
+			statusLabel = fmt.Sprintf("%s：已连接（%d 运行中）", engineName, running)
+		} else {
+			statusLabel = fmt.Sprintf("%s: Connected (%d running)", engineName, running)
+		}
 	case DaemonUnreachable:
-		statusLabel = "Docker: Unreachable"
+		if lang == langZH {
+			statusLabel = engineName + "：不可达"
+		} else {
+			statusLabel = engineName + ": Unreachable"
+		}
 	}
 
 	items := []*mygo.MenuItem{
 		{Label: statusLabel, Disabled: true},
 		mygo.Separator(),
 		{
-			Label: "Show Dockhand",
+			Label: tr(lang, "Show Dockhand"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if a.win != nil {
 					a.win.Show()
@@ -71,7 +84,7 @@ func (a *App) buildTrayMenuItems() []*mygo.MenuItem {
 			},
 		},
 		{
-			Label: "Refresh",
+			Label: tr(lang, "Refresh"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.RefreshStatus()
 				a.refreshPage(a.page.Peek())
@@ -91,11 +104,11 @@ func (a *App) buildTrayMenuItems() []*mygo.MenuItem {
 			name := displayContainerName(c)
 			running := c.State == container.StateRunning
 			stateMark := "○"
-			actionLabel := "Start"
+			actionLabel := tr(lang, "Start")
 			actionVerb := actionStart
 			if running {
 				stateMark = "●"
-				actionLabel = "Stop"
+				actionLabel = tr(lang, "Stop")
 				actionVerb = actionStop
 			}
 			items = append(items, &mygo.MenuItem{
@@ -108,7 +121,7 @@ func (a *App) buildTrayMenuItems() []*mygo.MenuItem {
 						},
 					},
 					{
-						Label: "Open Details",
+						Label: tr(lang, "Open Details"),
 						Click: func(*mygo.MenuItem, *mygo.Window) {
 							if a.win != nil {
 								a.win.Show()
@@ -121,8 +134,12 @@ func (a *App) buildTrayMenuItems() []*mygo.MenuItem {
 			})
 		}
 		if len(ctrs) > maxTrayContainers {
+			moreLabel := fmt.Sprintf("… and %d more", len(ctrs)-maxTrayContainers)
+			if lang == langZH {
+				moreLabel = fmt.Sprintf("… 以及另外 %d 项", len(ctrs)-maxTrayContainers)
+			}
 			items = append(items, &mygo.MenuItem{
-				Label:    fmt.Sprintf("… and %d more", len(ctrs)-maxTrayContainers),
+				Label:    moreLabel,
 				Disabled: true,
 			})
 		}
@@ -130,7 +147,7 @@ func (a *App) buildTrayMenuItems() []*mygo.MenuItem {
 
 	items = append(items,
 		mygo.Separator(),
-		&mygo.MenuItem{Role: mygo.RoleQuit, Label: "Quit Dockhand"},
+		&mygo.MenuItem{Role: mygo.RoleQuit, Label: tr(lang, "Quit Dockhand")},
 	)
 	return items
 }

@@ -10,10 +10,8 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
 	"github.com/ELY-Open-Source/CrychicUI/data"
-	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/feedback"
 	"github.com/ELY-Open-Source/CrychicUI/overlay"
-	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/container"
@@ -47,23 +45,24 @@ const stopTimeoutSeconds = 10
 // containersView draws the container list: search, state filter, prune, table
 // and per-row actions.
 func (a *App) containersView() {
-	listToolbar("Containers", a.containerFilter, a.containersState, a.RefreshContainers, func() {
-		choice.Dropdown("Container state", containerStateFilterOptions, a.containerStateFilter).
+	lang := a.lang.Peek()
+	a.listToolbar("Containers", a.containerFilter, a.containersState, a.RefreshContainers, func() {
+		translatedDropdown("Container state", containerStateFilterOptions, a.containerStateFilter, lang, nil).
 			Key("containers-state-filter").
 			Style(s.Width(96), s.MinWidth(84), s.Height(30), s.Padding(2, 6))
-		button.LoadingButton("Prune", a.pruningContainers, a.askPruneContainers).
+		button.LoadingButton(tr(lang, "Prune"), a.pruningContainers, a.askPruneContainers).
 			Key("containers-prune").
 			Disabled(func() bool { return a.pruningContainers.Get() || a.containersState.Get() != LoadLoaded })
-		button.Solid("Run container", a.openCreateForm).Key("run-container")
+		button.Solid(tr(lang, "Run container"), a.openCreateForm).Key("run-container")
 	})
 
 	compact := compactWindow()
 	ui.Dynamic(func() {
 		switch a.containersState.Get() {
 		case LoadIdle:
-			ui.Text("Containers have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Containers have not been loaded yet.")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadLoading:
-			ui.Text("Loading containers…").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Loading containers…")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadError:
 			a.errorState("Could not load containers", a.containersErr.Get(), a.containersErrKind.Get() == docker.KindUnavailable, a.retry(pageContainers))
 		case LoadLoaded:
@@ -111,40 +110,65 @@ func containerMatches(ct container.Summary, q string) bool {
 
 // containerTable renders the loaded containers as a table.
 func (a *App) containerTable(compact bool) {
+	lang := a.lang.Peek()
 	rows := a.sortedContainers(a.filteredContainers())
 	filtered := a.containerFilter.Get() != "" || (a.containerStateFilter.Get() != "" && a.containerStateFilter.Get() != containerFilterAll)
-	label := plural(len(a.containers.Get()), "container", "containers")
+	label := trPlural(lang, len(a.containers.Get()), "container", "containers", "个容器")
 	if filtered {
-		label = fmt.Sprintf("%d of %s", len(rows), plural(len(a.containers.Get()), "container", "containers"))
+		if lang == langZH {
+			label = fmt.Sprintf("%d / %s", len(rows), label)
+		} else {
+			label = fmt.Sprintf("%d of %s", len(rows), label)
+		}
 	}
-	typography.Caption(label).Style(s.NoShrink(true))
+	visibleIDs := make([]string, len(rows))
+	for i, ct := range rows {
+		visibleIDs[i] = ct.ID
+	}
+	a.tableControlBar(
+		"ctrs-select-all",
+		visibleIDs,
+		a.selectedContainers,
+		label,
+		"",
+		func() int { return len(a.selectedContainerIDs()) },
+		a.bulkBusy,
+		"Running bulk action…",
+		func() {
+			button.Outline(tr(lang, "Start selected"), func() { a.bulkContainerAction(actionStart) }).Key("bulk-start").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
+			button.Outline(tr(lang, "Stop selected"), func() { a.bulkContainerAction(actionStop) }).Key("bulk-stop").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
+			button.Outline(tr(lang, "Restart selected"), func() { a.bulkContainerAction(actionRestart) }).Key("bulk-restart").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
+			button.Destructive(tr(lang, "Remove selected"), a.askBulkRemoveContainers).Key("bulk-remove").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
+			button.Ghost(tr(lang, "Clear"), a.clearContainerSelection).Key("bulk-clear").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 8), s.FontSize(11.5))
+		},
+	)
 
 	if len(a.containers.Get()) == 0 {
-		feedback.EmptyState("box", "No containers", "Use Run container to create your first container.", "", nil)
+		feedback.EmptyState("box", tr(lang, "No containers"), "Use Run container to create your first container.", "", nil)
 		return
 	}
 
 	if len(rows) == 0 {
-		feedback.EmptyState("search", "No containers match the filter.", "", "Clear filter", func() {
+		feedback.EmptyState("search", tr(lang, "No containers match the filter."), "", tr(lang, "Clear filter"), func() {
 			a.containerFilter.Set("")
 			a.containerStateFilter.Set(containerFilterAll)
 		})
 		return
 	}
 
-	a.bulkContainersBar()
-
-	statusWidth, portsWidth, actionsWidth := float32(120), float32(122), float32(222)
+	nameMin, imgMin := float32(140), float32(110)
+	statusWidth, portsWidth, actionsWidth := float32(104), float32(138), float32(256)
 	if compact {
-		statusWidth, portsWidth, actionsWidth = 84, 82, 114
+		nameMin, imgMin = 84, 72
+		statusWidth, portsWidth, actionsWidth = 80, 80, 114
 	}
 	cols := []ui.TableColumn{
-		{Title: "Name", ID: "name", MinWidth: 100, Sortable: true},
-		{Title: "Image", ID: "image", MinWidth: 82, Sortable: true},
-		{Title: "State", ID: "state", Width: 88, Sortable: true},
-		{Title: "Status", ID: "status", Width: statusWidth, Sortable: true},
-		{Title: "Ports", ID: "ports", Width: portsWidth},
-		{Title: "Actions", ID: "actions", Width: actionsWidth, Fixed: true},
+		{Title: tr(lang, "Name"), ID: "name", MinWidth: nameMin, Sortable: true},
+		{Title: tr(lang, "Image"), ID: "image", MinWidth: imgMin, Sortable: true},
+		{Title: tr(lang, "State"), ID: "state", Width: 78, Sortable: true},
+		{Title: tr(lang, "Status"), ID: "status", Width: statusWidth, Sortable: true},
+		{Title: tr(lang, "Ports"), ID: "ports", Width: portsWidth},
+		{Title: tr(lang, "Actions"), ID: "actions", Width: actionsWidth, Fixed: true},
 	}
 	data.DataTable("Containers", rows, func(ct container.Summary) string { return ct.ID }, cols, func(ct container.Summary, col int) {
 		switch col {
@@ -155,11 +179,13 @@ func (a *App) containerTable(compact bool) {
 				ui.Dynamic(func() {
 					sel := a.selectedContainers.Get()[id]
 					glyph := "square"
+					col := s.Palette.TextMuted
 					if sel {
 						glyph = "square-check"
+						col = s.Palette.Accent
 					}
 					button.IconButton("Select "+name, glyph, func() { a.toggleContainerSelected(id) }).
-						Key("sel:"+id).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent))
+						Key("sel:"+id).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(col))
 				})
 				button.Ghost(name, func() { a.openContainer(id, name) }).
 					Key("open:"+id).Label("Open "+name).
@@ -174,9 +200,21 @@ func (a *App) containerTable(compact bool) {
 			ui.Text(ct.Status).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ct.Status)
 		case 4:
 			ports := formatPorts(ct.Ports)
-			el := ui.Text(ports).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
-			if ports != "—" {
-				el.Tooltip(ports)
+			targetURL := containerSummaryURL(a.Host(), a.systemInfo.Peek().OperatingSystem, ct)
+			if ports != "—" && targetURL != "" {
+				u := targetURL
+				button.Ghost(ports, func() {
+					if err := a.openExternal(u); err != nil {
+						a.notice.Set(notice{text: "Could not open " + u + ": " + err.Error(), err: true})
+					}
+				}).Key("ctr-port:"+ct.ID).
+					Style(s.Height(22), s.Padding(0, 2), s.FontSize(12), s.TextColor(s.Palette.Accent), s.TextAlign(s.Start), s.SingleLine(true), s.Ellipsis("…")).
+					Tooltip("Open " + u + " (" + ports + ")")
+			} else {
+				el := ui.Text(ports).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
+				if ports != "—" {
+					el.Tooltip(ports)
+				}
 			}
 		case 5:
 			a.containerActionsCell(ct, compact)
@@ -224,43 +262,63 @@ func (a *App) containerActionsCell(ct container.Summary, compact bool) {
 		running := ct.State == container.StateRunning
 		paused := ct.State == container.StatePaused
 		id := ct.ID
-		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+		name := displayContainerName(ct)
+		targetURL := containerSummaryURL(a.Host(), a.systemInfo.Peek().OperatingSystem, ct)
+		ui.Row().Style(s.Gap(3), s.Align(s.Center)).Children(func() {
+			if !compact {
+				if targetURL != "" && running {
+					u := targetURL
+					button.IconButton("Open "+u, "link", func() {
+						if err := a.openExternal(u); err != nil {
+							a.notice.Set(notice{text: "Could not open " + u + ": " + err.Error(), err: true})
+						}
+					}).Key("ctr-link:"+id).Style(s.Size(24, 24), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.Accent)).Tooltip("Open " + u)
+				}
+				button.IconButton("Logs "+name, "scroll-text", func() {
+					a.openContainerTab(id, name, tabLogs)
+				}).Key("ctr-logs:"+id).Style(s.Size(24, 24), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted)).Tooltip("View logs")
+				if running {
+					button.IconButton("Shell "+name, "terminal", func() {
+						a.openContainerTab(id, name, tabShell)
+					}).Key("ctr-shell:"+id).Style(s.Size(24, 24), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted)).Tooltip("Open shell")
+				}
+			}
 			switch {
 			case paused:
-				actionButton(compact, actionUnpause, "unpause:"+id, func() { a.containerAction(id, actionUnpause) })
-				actionButton(compact, actionStop, "stop:"+id, func() { a.containerAction(id, actionStop) })
+				a.actionButton(compact, actionUnpause, "unpause:"+id, func() { a.containerAction(id, actionUnpause) })
+				a.actionButton(compact, actionStop, "stop:"+id, func() { a.containerAction(id, actionStop) })
 			case running:
-				actionButton(compact, actionStop, "stop:"+id, func() { a.containerAction(id, actionStop) })
-				actionButton(compact, actionRestart, "restart:"+id, func() { a.containerAction(id, actionRestart) })
+				a.actionButton(compact, actionStop, "stop:"+id, func() { a.containerAction(id, actionStop) })
+				a.actionButton(compact, actionRestart, "restart:"+id, func() { a.containerAction(id, actionRestart) })
 			default:
-				actionButton(compact, actionStart, "start:"+id, func() { a.containerAction(id, actionStart) })
+				a.actionButton(compact, actionStart, "start:"+id, func() { a.containerAction(id, actionStart) })
 			}
-			name := displayContainerName(ct)
-			actionButton(compact, actionRemove, "remove:"+id, func() { a.askRemoveContainer(id, name) })
+			a.actionButton(compact, actionRemove, "remove:"+id, func() { a.askRemoveContainer(id, name) })
 		})
 	})
 }
 
 // Keep the common actions one click away, with the same icons in detail.
-func actionButton(compact bool, label, key string, run func()) {
+func (a *App) actionButton(compact bool, label, key string, run func()) {
 	glyph := "play"
 	switch label {
 	case actionStop:
-		glyph = "square"
+		glyph = "circle-stop"
 	case actionRestart:
 		glyph = "rotate-cw"
 	case actionPause:
-		glyph = "pause"
+		glyph = "circle-pause"
 	case actionUnpause:
-		glyph = "play"
+		glyph = "circle-play"
 	case actionRemove:
 		glyph = "trash-2"
 	}
+	disp := tr(a.lang.Peek(), label)
 	var btn ui.Element
 	if compact {
-		btn = button.IconButton(label, glyph, run).Style(s.Size(26, 25))
+		btn = button.IconButton(disp, glyph, run).Style(s.Size(26, 25))
 	} else {
-		btn = button.IconLabel(label, glyph, run).Style(s.Height(25), s.Gap(3), s.Padding(1, 4), s.FontSize(11.5))
+		btn = button.IconLabel(disp, glyph, run).Style(s.Height(25), s.Gap(3), s.Padding(1, 4), s.FontSize(11.5))
 	}
 	btn.Key(key).Style(s.BorderWidth(0), s.Background(s.Transparent))
 	if label == actionRemove {
@@ -533,8 +591,9 @@ func (a *App) renameContainer() {
 }
 
 func (a *App) renameDialog() {
+	lang := a.lang.Peek()
 	f := &a.rename
-	overlay.Modal("Rename container", f.Open, overlay.ModalOptions{OnClose: func() {
+	overlay.Modal(tr(lang, "Rename container"), f.Open, overlay.ModalOptions{OnClose: func() {
 		if f.Running.Get() {
 			f.Open.Set(true)
 			return
@@ -542,8 +601,8 @@ func (a *App) renameDialog() {
 		a.closeRenameForm()
 	}}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(3)).Children(func() {
-			createField("New name", func() {
-				ui.TextInput(f.NewName).Placeholder("Container name").OnSubmit(a.renameContainer).Key("rename-name").
+			createField(tr(lang, "New name"), func() {
+				ui.TextInput(f.NewName).Placeholder(tr(lang, "Container name")).OnSubmit(a.renameContainer).Key("rename-name").
 					Label("New name").AutoFocus().
 					Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.Padding(8, 12)).
 					Disabled(f.Running)
@@ -553,8 +612,8 @@ func (a *App) renameDialog() {
 			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-			button.Ghost("Cancel", a.closeRenameForm).Key("rename-cancel").Disabled(f.Running)
-			button.LoadingButton("Rename", f.Running, a.renameContainer).Key("rename-submit").Disabled(f.Running)
+			button.Ghost(tr(lang, "Cancel"), a.closeRenameForm).Key("rename-cancel").Disabled(f.Running)
+			button.LoadingButton(tr(lang, "Rename"), f.Running, a.renameContainer).Key("rename-submit").Disabled(f.Running)
 		})
 	})
 }
@@ -608,29 +667,6 @@ func (a *App) selectedContainerIDs() []string {
 		}
 	}
 	return ids
-}
-
-func (a *App) bulkContainersBar() {
-	ui.Dynamic(func() {
-		ids := a.selectedContainerIDs()
-		if len(ids) == 0 {
-			return
-		}
-		busy := a.bulkBusy.Get()
-		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Accent.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.3))).Children(func() {
-			display.Badge(fmt.Sprintf("%d selected", len(ids)), display.BadgeOptions{Variant: display.BadgeNeutral})
-			ui.Spacer()
-			if busy {
-				typography.Caption("Running bulk action…")
-				return
-			}
-			button.Outline("Start selected", func() { a.bulkContainerAction(actionStart) }).Key("bulk-start").Style(s.Height(26), s.Padding(2, 8))
-			button.Outline("Stop selected", func() { a.bulkContainerAction(actionStop) }).Key("bulk-stop").Style(s.Height(26), s.Padding(2, 8))
-			button.Outline("Restart selected", func() { a.bulkContainerAction(actionRestart) }).Key("bulk-restart").Style(s.Height(26), s.Padding(2, 8))
-			button.Destructive("Remove selected", a.askBulkRemoveContainers).Key("bulk-remove").Style(s.Height(26), s.Padding(2, 8))
-			button.Ghost("Clear", a.clearContainerSelection).Key("bulk-clear").Style(s.Height(26), s.Padding(2, 8))
-		})
-	})
 }
 
 func (a *App) askBulkRemoveContainers() {
@@ -779,8 +815,9 @@ func (a *App) commitContainer() {
 }
 
 func (a *App) commitDialog() {
+	lang := a.lang.Peek()
 	f := &a.commit
-	overlay.Modal("Commit container to image", f.Open, overlay.ModalOptions{OnClose: func() {
+	overlay.Modal(tr(lang, "Commit container to image"), f.Open, overlay.ModalOptions{OnClose: func() {
 		if f.Running.Get() {
 			f.Open.Set(true)
 			return
@@ -789,12 +826,12 @@ func (a *App) commitDialog() {
 	}}, func() {
 		singleLine := s.Of(s.Width(s.Fill), s.Background(s.Palette.Background), s.Padding(8, 12))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(3)).Children(func() {
-			createField("Image reference", func() {
+			createField(tr(lang, "Image reference"), func() {
 				ui.TextInput(f.Ref).Placeholder("e.g. myrepo/app:snapshot").OnSubmit(a.commitContainer).Key("commit-ref").
 					Label("Image reference").AutoFocus().Style(singleLine).Disabled(f.Running)
 			})
-			createField("Comment (optional)", func() {
-				ui.TextInput(f.Comment).Placeholder("Snapshot message").Key("commit-comment").
+			createField(tr(lang, "Comment (optional)"), func() {
+				ui.TextInput(f.Comment).Placeholder(tr(lang, "Snapshot message")).Key("commit-comment").
 					Label("Comment").Style(singleLine).Disabled(f.Running)
 			})
 		})
@@ -802,8 +839,8 @@ func (a *App) commitDialog() {
 			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-			button.Ghost("Cancel", a.closeCommitForm).Key("commit-cancel").Disabled(f.Running)
-			button.LoadingButton("Commit", f.Running, a.commitContainer).Key("commit-submit").Disabled(f.Running)
+			button.Ghost(tr(lang, "Cancel"), a.closeCommitForm).Key("commit-cancel").Disabled(f.Running)
+			button.LoadingButton(tr(lang, "Commit"), f.Running, a.commitContainer).Key("commit-submit").Disabled(f.Running)
 		})
 	})
 }
@@ -910,8 +947,9 @@ func (a *App) updateContainerLimits() {
 }
 
 func (a *App) updateDialog() {
+	lang := a.lang.Peek()
 	f := &a.update
-	overlay.Modal("Update container limits", f.Open, overlay.ModalOptions{OnClose: func() {
+	overlay.Modal(tr(lang, "Update container limits"), f.Open, overlay.ModalOptions{OnClose: func() {
 		if f.Running.Get() {
 			f.Open.Set(true)
 			return
@@ -920,15 +958,15 @@ func (a *App) updateDialog() {
 	}}, func() {
 		singleLine := s.Of(s.Width(s.Fill), s.Background(s.Palette.Background), s.Padding(8, 12))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(3)).Children(func() {
-			createField("Memory limit in MiB (optional)", func() {
+			createField(tr(lang, "Memory limit in MiB (optional)"), func() {
 				ui.TextInput(f.MemoryMB).Placeholder("e.g. 512").Key("update-mem").
 					Label("Memory limit").AutoFocus().Style(singleLine).Disabled(f.Running)
 			})
-			createField("CPU limit (optional)", func() {
+			createField(tr(lang, "CPU limit (optional)"), func() {
 				ui.TextInput(f.CPUs).Placeholder("e.g. 1.5").Key("update-cpus").
 					Label("CPU limit").Style(singleLine).Disabled(f.Running)
 			})
-			createField("Restart policy", func() {
+			createField(tr(lang, "Restart policy"), func() {
 				choice.Dropdown("Restart policy", restartPolicyOptions, f.RestartPolicy).Key("update-restart").
 					Style(s.Width(s.Fill), s.Height(32), s.Padding(2, 8)).Disabled(f.Running)
 			})
@@ -937,8 +975,8 @@ func (a *App) updateDialog() {
 			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-			button.Ghost("Cancel", a.closeUpdateForm).Key("update-cancel").Disabled(f.Running)
-			button.LoadingButton("Apply", f.Running, a.updateContainerLimits).Key("update-submit").Disabled(f.Running)
+			button.Ghost(tr(lang, "Cancel"), a.closeUpdateForm).Key("update-cancel").Disabled(f.Running)
+			button.LoadingButton(tr(lang, "Apply"), f.Running, a.updateContainerLimits).Key("update-submit").Disabled(f.Running)
 		})
 	})
 }

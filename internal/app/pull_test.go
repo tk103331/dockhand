@@ -35,6 +35,7 @@ func TestImagesPullStreamsProgressAndRefreshes(t *testing.T) {
 	if listCalls.Load() != 1 {
 		t.Fatalf("initial listImages calls = %d, want 1", listCalls.Load())
 	}
+	click(t, tt, "Pull image")
 	click(t, tt, "Image reference")
 	tt.Type("alpine:latest")
 	tt.Frame()
@@ -129,6 +130,7 @@ func TestImagesPullErrorShowsInlineAndKeepsList(t *testing.T) {
 		},
 	}
 	a, tt := newImagesApp(t, engine)
+	click(t, tt, "Pull image")
 	click(t, tt, "Image reference")
 	tt.Type("nosuch/image")
 	tt.Frame()
@@ -158,6 +160,7 @@ func TestImagesPullEmptyRef(t *testing.T) {
 		},
 	}
 	a, tt := newImagesApp(t, engine)
+	click(t, tt, "Pull image")
 	click(t, tt, "Pull")
 	if called {
 		t.Fatal("ImagePull called with an empty reference")

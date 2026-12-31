@@ -218,24 +218,25 @@ func actorLabel(ev docker.Event) string {
 
 // eventsView draws the daemon event stream, newest first.
 func (a *App) eventsView() {
+	lang := a.lang.Peek()
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		typography.Heading("Events", 3).Style(s.SingleLine(true))
+		typography.Heading(tr(lang, "Events"), 3).Style(s.SingleLine(true))
 		ui.Show(func() bool { return a.eventsStreaming.Get() && a.eventsState.Get() == LoadLoaded }, func() {
-			display.StatusBadge("Live", true).Style(s.AlignSelf(s.Center))
+			display.StatusBadge(tr(lang, "Live"), true).Style(s.AlignSelf(s.Center))
 		})
 		ui.Spacer()
 		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
-			button.IconLabel("Pause", "pause", a.toggleEvents).Key("events-toggle")
+			button.IconLabel(tr(lang, "Pause"), "pause", a.toggleEvents).Key("events-toggle")
 		}, func() {
-			button.IconLabel("Resume", "play", a.toggleEvents).Key("events-toggle")
+			button.IconLabel(tr(lang, "Resume"), "play", a.toggleEvents).Key("events-toggle")
 		})
-		button.IconLabel("Clear", "list-x", a.clearEvents).Key("events-clear")
+		button.IconLabel(tr(lang, "Clear"), "list-x", a.clearEvents).Key("events-clear")
 	})
 
 	ui.Dynamic(func() {
 		switch a.eventsState.Get() {
 		case LoadIdle:
-			ui.Text("Events have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Events have not been loaded yet.")).Style(s.TextColor(s.Palette.TextMuted))
 			return
 		case LoadError:
 			a.errorState("Could not subscribe to events", a.eventsErr.Get(), a.eventsErrKind.Get() == docker.KindUnavailable, func() {
@@ -244,23 +245,27 @@ func (a *App) eventsView() {
 			})
 			return
 		case LoadLoading:
-			ui.Text("Subscribing to Docker events…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Subscribing to Docker events…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
 		}
 
-		label := plural(len(a.events.Get()), "event", "events")
+		label := trPlural(lang, len(a.events.Get()), "event", "events", "条事件")
 		if !a.eventsStreaming.Get() && !a.eventsPaused.Get() {
-			label += " · stream ended"
+			if lang == langZH {
+				label += " · 流已结束"
+			} else {
+				label += " · stream ended"
+			}
 		}
 		if a.eventsPaused.Get() {
-			label += " · paused"
+			label += " · " + tr(lang, "paused")
 		}
 		typography.Caption(label).Style(s.NoShrink(true))
 
 		if len(a.events.Get()) == 0 {
-			text := "Waiting for events…"
+			text := tr(lang, "Waiting for events…")
 			if a.eventsPaused.Get() {
-				text = "Paused. Press Resume to keep receiving events."
+				text = tr(lang, "Paused. Press Resume to keep receiving events.")
 			}
 			ui.Text(text).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
@@ -268,10 +273,10 @@ func (a *App) eventsView() {
 
 		rows := a.events.Get()
 		cols := []ui.TableColumn{
-			{Title: "Time", Width: 172},
-			{Title: "Type", Width: 104},
-			{Title: "Action", MinWidth: 120},
-			{Title: "Actor", MinWidth: 140},
+			{Title: tr(lang, "Time"), Width: 172},
+			{Title: tr(lang, "Type"), Width: 104},
+			{Title: tr(lang, "Action"), MinWidth: 120},
+			{Title: tr(lang, "Actor"), MinWidth: 140},
 		}
 		data.DataTable("Events", rows, func(e eventEntry) int { return e.num }, cols, func(e eventEntry, col int) {
 			ev := e.ev

@@ -101,6 +101,9 @@ func (a *App) switchHost(newHost string) {
 
 	// Cancel streams and clear stale data from the previous daemon.
 	a.stopDetailActivity()
+	a.closeComposeLogs()
+	a.imgDetail.files.stop()
+	a.volDetail.files.stop()
 	a.stopEvents()
 	a.stopPull()
 	a.daemonState.Set(DaemonConnecting)
@@ -114,6 +117,9 @@ func (a *App) switchHost(newHost string) {
 	a.imagesState.Set(LoadIdle)
 	a.volumes.Set(nil)
 	a.volumesState.Set(LoadIdle)
+	a.builds.Set(nil)
+	a.buildsState.Set(LoadIdle)
+	a.selectedBuildID.Set("")
 	a.networks.Set(nil)
 	a.networksState.Set(LoadIdle)
 	a.events.Set(nil)
@@ -144,15 +150,16 @@ func (a *App) switchHost(newHost string) {
 }
 
 func (a *App) endpointDialog() {
+	lang := a.lang.Peek()
 	f := &a.endpointDlg
-	overlay.Modal("Switch Docker daemon", f.Open, overlay.ModalOptions{OnClose: a.closeEndpointSwitcher}, func() {
+	overlay.Modal(tr(lang, "Switch Docker daemon"), f.Open, overlay.ModalOptions{OnClose: a.closeEndpointSwitcher}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(3)).Children(func() {
-			typography.Caption("Choose a discovered engine or Docker CLI context, or enter a custom endpoint.")
+			typography.Caption(tr(lang, "Choose a discovered engine or Docker CLI context, or enter a custom endpoint."))
 			ui.Dynamic(func() {
 				opts := f.Options.Get()
 				cur := a.Host()
 				if len(opts) == 0 {
-					typography.Caption("No local Docker sockets or contexts were detected.")
+					typography.Caption(tr(lang, "No local Docker sockets or contexts were detected."))
 					return
 				}
 				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(220)).Children(func() {
@@ -165,13 +172,13 @@ func (a *App) endpointDialog() {
 									ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 										ui.Text(ep.Name).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
 										if active {
-											display.Badge("Active", display.BadgeOptions{Variant: display.BadgeSuccess})
+											display.Badge(tr(lang, "Active"), display.BadgeOptions{Variant: display.BadgeSuccess})
 										}
 									})
 									ui.Text(ep.Host).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ep.Host)
 								})
 								if !active {
-									button.Outline("Use", func() { a.switchHost(ep.Host) }).Key("ep-use:"+ep.Host).Style(s.Height(26), s.Padding(2, 10))
+									button.Outline(tr(lang, "Use"), func() { a.switchHost(ep.Host) }).Key("ep-use:"+ep.Host).Style(s.Height(26), s.Padding(2, 10))
 								}
 							})
 						}
@@ -179,7 +186,7 @@ func (a *App) endpointDialog() {
 				})
 			})
 
-			createField("Custom endpoint", func() {
+			createField(tr(lang, "Custom endpoint"), func() {
 				ui.TextInput(f.CustomHost).Placeholder("unix:///var/run/docker.sock or tcp://host:2375").
 					OnSubmit(func() { a.switchHost(f.CustomHost.Get()) }).
 					Key("ep-custom").Label("Custom endpoint").
@@ -190,8 +197,8 @@ func (a *App) endpointDialog() {
 			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-			button.Ghost("Cancel", a.closeEndpointSwitcher).Key("ep-cancel")
-			button.Solid("Connect", func() { a.switchHost(f.CustomHost.Get()) }).Key("ep-connect")
+			button.Ghost(tr(lang, "Cancel"), a.closeEndpointSwitcher).Key("ep-cancel")
+			button.Solid(tr(lang, "Connect"), func() { a.switchHost(f.CustomHost.Get()) }).Key("ep-connect")
 		})
 	})
 }

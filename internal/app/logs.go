@@ -24,9 +24,16 @@ const (
 	logLevelError = "Error"
 	logLevelWarn  = "Warn"
 	logLevelInfo  = "Info"
+
+	logStreamAll    = "All"
+	logStreamStdout = "stdout"
+	logStreamStderr = "stderr"
 )
 
-var logLevelOptions = []string{logLevelAll, logLevelError, logLevelWarn, logLevelInfo}
+var (
+	logLevelOptions  = []string{logLevelAll, logLevelError, logLevelWarn, logLevelInfo}
+	logStreamOptions = []string{logStreamAll, logStreamStdout, logStreamStderr}
+)
 
 // detectLogLevel classifies a raw container log line heuristically for
 // level-based filtering, matching Kiri's log filter levels.
@@ -141,9 +148,23 @@ func (a *App) loadLogs() {
 	}
 	tty := d.Tty.Get()
 	timestamps := d.LogsTimestamps.Get()
+	stream := d.LogsStream.Get()
+	var wantStdout, wantStderr bool
+	switch stream {
+	case logStreamStdout:
+		wantStdout = true
+	case logStreamStderr:
+		wantStderr = true
+	}
 
 	a.runAsync(func() {
-		rc, err := engine.Logs(ctx, id, docker.LogOptions{Follow: follow, Tail: tail, Timestamps: timestamps})
+		rc, err := engine.Logs(ctx, id, docker.LogOptions{
+			Stdout:     wantStdout,
+			Stderr:     wantStderr,
+			Follow:     follow,
+			Tail:       tail,
+			Timestamps: timestamps,
+		})
 		if err != nil {
 			cancel()
 			a.post(func() {

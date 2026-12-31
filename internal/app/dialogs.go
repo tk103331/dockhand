@@ -15,6 +15,7 @@ import (
 // set; Escape or a click outside dismisses it (running nothing), which is
 // the "Cancel" behavior.
 func (a *App) confirmDialog() {
+	lang := a.lang.Peek()
 	ui.DialogFor(a.confirm, func(cf *Confirm, panel ui.Element) {
 		// CrychicUI ConfirmDialog always uses a primary button. Keep the
 		// typed dialog so the destructive action and its target stay together.
@@ -23,12 +24,13 @@ func (a *App) confirmDialog() {
 			if cf.Destructive {
 				ui.Icon(icon.Must("triangle-alert")).Style(s.Size(18, 18), s.TextColor(s.Palette.Danger), s.NoShrink(true))
 			}
-			typography.Heading(cf.Title, 4).Style(s.Grow(1), s.Basis(0))
+			typography.Heading(tr(lang, cf.Title), 4).Style(s.Grow(1), s.Basis(0))
 		})
-		typography.Subtitle(cf.Body).Style(s.Width(s.Fill), s.LineHeight(1.35))
+		typography.Subtitle(tr(lang, cf.Body)).Style(s.Width(s.Fill), s.LineHeight(1.35))
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
 			for i, label := range cf.Buttons {
 				last := i == len(cf.Buttons)-1
+				btnLabel := tr(lang, label)
 				handle := func() {
 					a.confirm.Set(nil)
 					if last && cf.OnConfirm != nil {
@@ -37,11 +39,11 @@ func (a *App) confirmDialog() {
 				}
 				switch {
 				case !last:
-					button.Ghost(label, handle)
+					button.Ghost(btnLabel, handle)
 				case cf.Destructive:
-					button.Destructive(label, handle)
+					button.Destructive(btnLabel, handle)
 				default:
-					button.Solid(label, handle)
+					button.Solid(btnLabel, handle)
 				}
 			}
 		})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/choice"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
@@ -15,6 +16,10 @@ import (
 
 	"dockhand/internal/docker"
 )
+
+const defaultShellCmd = "/bin/sh"
+
+var shellCommandOptions = []string{"/bin/sh", "/bin/bash", "/bin/zsh", "/bin/ash"}
 
 // shellRetryWindow is how soon a shell must end for an exit without input to
 // count as a failed start rather than a user command.
@@ -58,17 +63,19 @@ func shellStartFailed(code int, err error, input *shellInput, out string, elapse
 }
 
 type terminalState struct {
-	term   *ui.Signal[*terminal.Terminal]
-	err    *ui.Signal[string]
-	exit   *ui.Signal[*int]
-	cancel context.CancelFunc
+	shellCmd *ui.Signal[string]
+	term     *ui.Signal[*terminal.Terminal]
+	err      *ui.Signal[string]
+	exit     *ui.Signal[*int]
+	cancel   context.CancelFunc
 }
 
 func newTerminalState() terminalState {
 	return terminalState{
-		term: ui.NewSignal[*terminal.Terminal](nil),
-		err:  ui.NewSignal(""),
-		exit: ui.NewSignal[*int](nil),
+		shellCmd: ui.NewSignal(defaultShellCmd),
+		term:     ui.NewSignal[*terminal.Terminal](nil),
+		err:      ui.NewSignal(""),
+		exit:     ui.NewSignal[*int](nil),
 	}
 }
 
@@ -194,35 +201,45 @@ func (a *App) startTerminal() {
 			<-ctx.Done()
 			return false
 		}
-		if attempt("/bin/sh") {
+		selectedShell := strings.TrimSpace(sh.shellCmd.Peek())
+		if selectedShell == "" {
+			selectedShell = defaultShellCmd
+		}
+		if attempt(selectedShell) && selectedShell == defaultShellCmd {
 			attempt("sh")
 		}
 	})
 }
 
 func (a *App) terminalSection() {
+	lang := a.lang.Peek()
 	sh := &a.detail.shell
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		typography.Caption(func() string { return "sh in " + a.detail.Name.Get() }).Style(s.SingleLine(true), s.Ellipsis("…"))
+		typography.Caption(func() string { return sh.shellCmd.Get() + " in " + a.detail.Name.Get() }).Style(s.SingleLine(true), s.Ellipsis("…"))
+		choice.Dropdown("Shell binary", shellCommandOptions, sh.shellCmd).Key("shell-cmd").
+			Style(s.Width(104), s.MinWidth(92), s.Height(26), s.Padding(2, 6)).
+			OnChange(func() {
+				a.startTerminal()
+			})
 		ui.Spacer()
 		ui.Dynamic(func() {
 			switch {
 			case sh.err.Get() != "":
-				button.Outline("Retry shell", a.startTerminal)
+				button.Outline(tr(lang, "Retry shell"), a.startTerminal)
 			case sh.exit.Get() != nil:
-				ui.Textf("Exit code %d", *sh.exit.Get()).Style(s.FontSize(12))
-				button.Outline("New shell", a.startTerminal)
+				ui.Textf("%s %d", tr(lang, "Exit code"), *sh.exit.Get()).Style(s.FontSize(12))
+				button.Outline(tr(lang, "New shell"), a.startTerminal)
 			case sh.term.Get() != nil:
-				typography.Caption("Leaving this tab closes the shell.")
+				typography.Caption(tr(lang, "Leaving this tab closes the shell."))
 			case sh.cancel != nil:
 				ui.Spinner().Style(s.Size(14))
-				typography.Caption("Starting shell…")
+				typography.Caption(tr(lang, "Starting shell…"))
 			default:
 				// The tabs returned without starting work (for example after
 				// an inspect error); a real tab change or this button starts
 				// a new shell.
-				typography.Caption("No shell is running.")
-				button.Outline("Start shell", a.startTerminal)
+				typography.Caption(tr(lang, "No shell is running."))
+				button.Outline(tr(lang, "Start shell"), a.startTerminal)
 			}
 		})
 	})

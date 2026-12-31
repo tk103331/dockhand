@@ -179,6 +179,7 @@ func TestPullProgressWaitsForLayerTotal(t *testing.T) {
 	a.page.Set(pageImages)
 	tt := ui.NewTester(a.view, 1040, 720)
 	tt.Frame()
+	click(t, tt, "Pull image")
 	click(t, tt, "Image reference")
 	tt.Type("alpine")
 	tt.Key(0, ui.KeyEnter)
@@ -202,7 +203,7 @@ func TestPullProgressWaitsForLayerTotal(t *testing.T) {
 	tt.Frame()
 	a.navigate(pageImages)
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleProgress, "Pull progress"); ok || tt.HasText("Pulling alpine") || tt.HasText("Downloading") || !tt.HasText("Image reference") {
+	if _, ok := tt.AccessByRole(ui.RoleProgress, "Pull progress"); ok || tt.HasText("Pulling alpine") || tt.HasText("Downloading") || !tt.HasText("Pull image") {
 		t.Fatalf("unexpected pull state on return: %v", tt.Texts())
 	}
 }

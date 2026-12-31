@@ -16,6 +16,19 @@ import (
 	"dockhand/internal/docker"
 )
 
+// openPullDialog opens the Pull / Search Hub modal dialog.
+func (a *App) openPullDialog() {
+	a.pullDlgOpen.Set(true)
+	a.invalidate()
+}
+
+// closePullDialog dismisses the Pull / Search Hub modal dialog. Any pull in
+// flight keeps running in the background and shows a compact banner on Images.
+func (a *App) closePullDialog() {
+	a.pullDlgOpen.Set(false)
+	a.invalidate()
+}
+
 // maxPullStatus is how many pull status lines the images page keeps.
 const maxPullStatus = 8
 
@@ -23,6 +36,7 @@ const maxPullStatus = 8
 // Progress messages hop to the UI thread through post; on success the image
 // list is refreshed, on failure the error shows inline.
 func (a *App) pullImage() {
+	a.pullDlgOpen.Set(true)
 	if a.pullRunning.Get() {
 		return
 	}
@@ -133,6 +147,7 @@ func (a *App) stopPull() {
 	a.pullStatus.Set(nil)
 	a.pullErr.Set("")
 	a.pullProgress.Set(-1)
+	a.pullDlgOpen.Set(false)
 }
 
 // appendPullStatus adds one line to the pull status tail, dropping the oldest
@@ -172,48 +187,96 @@ func formatPullProgress(p docker.PullProgress) string {
 
 // pullBar draws the pull field and, while a pull is running or has just
 // finished, its progress bar and last status lines.
-func (a *App) pullBar() {
-	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(8)).Children(func() {
-		// TextField forwards edits but does not expose Enter submission.
-		input := ui.TextInput(a.pullRef).
-			Placeholder("Image to pull, e.g. alpine:latest").
-			OnSubmit(a.pullImage).
-			Key("pull-ref").
-			Label("Image reference").
-			Style(style.Grow(1), style.Basis(0), style.MaxWidth(400), style.Padding(7, 12))
-		input.Disabled(a.pullRunning)
-		button.LoadingButton("Pull", a.pullRunning, a.pullImage).Key("pull-btn").Disabled(a.pullRunning)
-		button.IconLabel("Search Hub", "search", a.searchHub).Key("hub-search-btn").Disabled(a.pullRunning)
-		ui.Show(a.pullRunning, func() {
-			button.Outline("Cancel pull", a.stopPull).Key("pull-cancel")
+// pullStatusBanner shows a compact 1-line progress bar on the Images page only
+// when a pull is running in the background while the Pull dialog is closed.
+func (a *App) pullStatusBanner() {
+	lang := a.lang.Peek()
+	ui.Dynamic(func() {
+		if !a.pullRunning.Get() || a.pullDlgOpen.Get() {
+			return
+		}
+		ref := a.pullActiveRef.Get()
+		pullingText := "Pulling " + ref + "…"
+		if lang == langZH {
+			pullingText = "正在拉取 " + ref + "…"
+		}
+		ui.Row().Style(
+			style.Width(style.Fill), style.MinHeight(36), style.NoShrink(true),
+			style.Padding(6, 10), style.Radius(8), style.Gap(8),
+			style.Align(style.Center),
+			style.Background(style.Palette.Accent.Alpha(0.10)),
+			style.BorderWidth(1), style.BorderColor(style.Palette.Accent.Alpha(0.32)),
+		).Children(func() {
+			ui.Spinner().Style(style.Size(14), style.AlignSelf(style.Center), style.NoShrink(true))
+			ui.Text(pullingText).Style(style.FontSize(12), style.FontWeight(550), style.AlignSelf(style.Center), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Spacer()
+			button.Outline(tr(lang, "Details"), a.openPullDialog).Key("pull-banner-open").Style(style.Height(26), style.AlignSelf(style.Center), style.Padding(2, 10), style.FontSize(11.5))
+			button.Ghost(tr(lang, "Cancel pull"), a.stopPull).Key("pull-banner-cancel").Style(style.Height(26), style.AlignSelf(style.Center), style.Padding(2, 8), style.FontSize(11.5))
 		})
 	})
+}
 
-	a.hubSearchPanel()
+// pullDialog draws the Pull & Search Hub modal dialog.
+func (a *App) pullDialog() {
+	lang := a.lang.Peek()
+	ui.Dialog(a.pullDlgOpen, func(panel ui.Element) {
+		panel.Label(tr(lang, "Pull / Search image")).Style(style.Width(640), style.MaxWidth(720), style.Padding(16, 18), style.Gap(10))
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+			typography.Heading(tr(lang, "Pull / Search image"), 4).Style(style.SingleLine(true))
+			ui.Spacer()
+			typography.Caption("ESC").Style(style.Font("monospace"), style.FontSize(10.5))
+			button.IconButton(tr(lang, "Close"), "x", a.closePullDialog).Key("pull-dlg-close").
+				Style(style.Size(24), style.BorderWidth(0), style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted))
+		})
 
-	ui.Show(func() bool { return a.pullRunning.Get() || a.pullErr.Get() != "" || len(a.pullStatus.Get()) > 0 }, func() {
-		layout.Panel(func() {
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Align(style.Center), style.Gap(8)).Children(func() {
+			refInput := ui.TextInput(a.pullRef).
+				Placeholder(tr(lang, "Image to pull, e.g. alpine:latest")).
+				OnSubmit(a.pullImage).
+				Key("pull-ref").
+				Label("Image reference").
+				AutoFocus().
+				Style(style.Grow(1), style.Basis(0), style.Background(style.Palette.Background), style.Padding(7, 12))
+			refInput.Disabled(a.pullRunning)
+			button.LoadingButton(tr(lang, "Pull"), a.pullRunning, a.pullImage).Key("pull-btn").Disabled(a.pullRunning)
+			button.IconLabel(tr(lang, "Search Hub"), "search", a.searchHub).Key("hub-search-btn").Disabled(a.pullRunning)
 			ui.Show(a.pullRunning, func() {
-				ui.Text(func() string { return "Pulling " + a.pullActiveRef.Get() }).Style(style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…")).Tooltip(a.pullActiveRef)
-				// Show only the busy indicator until Docker reports a total.
-				ui.Show(func() bool { return a.pullProgress.Get() >= 0 }, func() {
-					feedback.ProgressBar("Pull progress", a.pullProgress)
+				button.Outline(tr(lang, "Cancel pull"), a.stopPull).Key("pull-cancel")
+			})
+		})
+
+		a.hubSearchPanel()
+
+		ui.Show(func() bool { return a.pullRunning.Get() || a.pullErr.Get() != "" || len(a.pullStatus.Get()) > 0 }, func() {
+			layout.Panel(func() {
+				ui.Show(a.pullRunning, func() {
+					ui.Text(func() string {
+						if lang == langZH {
+							return "正在拉取 " + a.pullActiveRef.Get()
+						}
+						return "Pulling " + a.pullActiveRef.Get()
+					}).Style(style.FontSize(12), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…")).Tooltip(a.pullActiveRef)
+					// Show only the busy indicator until Docker reports a total.
+					ui.Show(func() bool { return a.pullProgress.Get() >= 0 }, func() {
+						feedback.ProgressBar("Pull progress", a.pullProgress)
+					})
 				})
-			})
-			ui.Dynamic(func() {
-				for _, line := range a.pullStatus.Get() {
-					ui.Text(line).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(line)
-				}
-			})
-			ui.Show(func() bool { return a.pullErr.Get() != "" }, func() {
-				ui.Text(a.pullErr).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
-			})
-		}).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(4))
+				ui.Dynamic(func() {
+					for _, line := range a.pullStatus.Get() {
+						ui.Text(line).Style(style.FontSize(11), style.Font("monospace"), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…")).Tooltip(line)
+					}
+				})
+				ui.Show(func() bool { return a.pullErr.Get() != "" }, func() {
+					ui.Text(a.pullErr).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
+				})
+			}).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(4))
+		})
 	})
 }
 
 // searchHub queries Docker Hub for the term currently entered in pullRef.
 func (a *App) searchHub() {
+	a.pullDlgOpen.Set(true)
 	term := strings.TrimSpace(a.pullRef.Get())
 	if term == "" {
 		a.pullErr.Set("Enter a search term or image name first.")
@@ -258,18 +321,19 @@ func (a *App) searchHub() {
 }
 
 func (a *App) hubSearchPanel() {
+	lang := a.lang.Peek()
 	hs := &a.hubSearch
 	ui.Show(hs.Open, func() {
 		layout.Panel(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-				sectionHeading("Docker Hub results", "globe")
+				a.sectionHeading("Docker Hub results", "globe")
 				ui.Spacer()
-				button.Ghost("Close", func() { hs.Open.Set(false) }).Key("hub-close").Style(style.Height(24), style.Padding(1, 8))
+				button.Ghost(tr(lang, "Close"), func() { hs.Open.Set(false) }).Key("hub-close").Style(style.Height(24), style.Padding(1, 8))
 			})
 			ui.Dynamic(func() {
 				switch hs.State.Get() {
 				case LoadLoading:
-					ui.Text("Searching Docker Hub…").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+					ui.Text(tr(lang, "Searching Docker Hub…")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 					return
 				case LoadError:
 					ui.Text(hs.Err.Get()).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
@@ -277,7 +341,7 @@ func (a *App) hubSearchPanel() {
 				}
 				results := hs.Results.Get()
 				if len(results) == 0 {
-					typography.Caption("No images found on Docker Hub.")
+					typography.Caption(tr(lang, "No images found on Docker Hub."))
 					return
 				}
 				ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(180)).Children(func() {
@@ -287,11 +351,11 @@ func (a *App) hubSearchPanel() {
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(4, 6), style.Radius(6), style.Background(style.Palette.Background)).Children(func() {
 								ui.Text(r.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true))
 								if r.IsOfficial {
-									display.Badge("Official", display.BadgeOptions{Variant: display.BadgeSuccess})
+									display.Badge(tr(lang, "Official"), display.BadgeOptions{Variant: display.BadgeSuccess})
 								}
 								typography.Caption(fmt.Sprintf("★ %d", r.StarCount)).Style(style.SingleLine(true))
 								ui.Text(r.Description).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.Basis(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(r.Description)
-								button.Outline("Pull", func() {
+								button.Outline(tr(lang, "Pull"), func() {
 									a.pullRef.Set(r.Name + ":latest")
 									hs.Open.Set(false)
 									a.pullImage()

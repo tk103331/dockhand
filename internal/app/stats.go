@@ -18,30 +18,40 @@ import (
 const (
 	// defaultStatsInterval is how often the detail view samples container stats.
 	defaultStatsInterval = 2 * time.Second
-	// maxStatsPoints is how many CPU samples the history chart keeps.
+	// maxStatsPoints is how many samples each rolling history chart keeps.
 	maxStatsPoints = 60
 )
 
 // statsState is the live resource sample of the container open in the detail
-// view and its rolling CPU history. The view-visible fields are signals,
-// written on the UI thread only; the rest is internal bookkeeping.
+// view and its rolling CPU, memory, network and disk throughput history.
+// The view-visible fields are signals, written on the UI thread only; the rest
+// is internal bookkeeping.
 type statsState struct {
-	Sample   *ui.Signal[docker.StatsSample]
-	Points   *ui.Signal[[]float64] // recent CPU percentages, oldest first
-	State    *ui.Signal[LoadState]
-	Err      *ui.Signal[string]
-	Seq      int
-	InFlight bool
-	ctx      context.Context
-	cancel   context.CancelFunc
+	Sample    *ui.Signal[docker.StatsSample]
+	Points    *ui.Signal[[]float64] // recent CPU percentages, oldest first
+	MemPoints *ui.Signal[[]float64] // recent memory usage in bytes, oldest first
+	NetRates  *ui.Signal[[]float64] // recent network rx+tx bytes/sec, oldest first
+	DiskRates *ui.Signal[[]float64] // recent block read+write bytes/sec, oldest first
+	State     *ui.Signal[LoadState]
+	Err       *ui.Signal[string]
+	Seq       int
+	InFlight  bool
+	hasPrev   bool
+	prev      docker.StatsSample
+	prevAt    time.Time
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 func newStatsState() statsState {
 	return statsState{
-		Sample: ui.NewSignal(docker.StatsSample{}),
-		Points: ui.NewSignalFunc([]float64(nil), nil),
-		State:  ui.NewSignal(LoadIdle),
-		Err:    ui.NewSignal(""),
+		Sample:    ui.NewSignal(docker.StatsSample{}),
+		Points:    ui.NewSignalFunc([]float64(nil), nil),
+		MemPoints: ui.NewSignalFunc([]float64(nil), nil),
+		NetRates:  ui.NewSignalFunc([]float64(nil), nil),
+		DiskRates: ui.NewSignalFunc([]float64(nil), nil),
+		State:     ui.NewSignal(LoadIdle),
+		Err:       ui.NewSignal(""),
 	}
 }
 
@@ -93,7 +103,7 @@ func (a *App) startStatsPoll() {
 }
 
 // stopStatsPoll cancels the stats ticker and invalidates any sample still in
-// flight. CPU history is kept so a manual Refresh does not clear the chart.
+// flight. History is kept so a manual Refresh does not clear the charts.
 func (a *App) stopStatsPoll() {
 	if a.detail.stats.cancel != nil {
 		a.detail.stats.cancel()
@@ -102,6 +112,35 @@ func (a *App) stopStatsPoll() {
 	a.detail.stats.ctx = nil
 	a.detail.stats.Seq++
 	a.detail.stats.InFlight = false
+}
+
+// appendSeries appends v to a capped rolling series signal.
+func appendSeries(sig *ui.Signal[[]float64], v float64) {
+	pts := append(append([]float64(nil), sig.Get()...), v)
+	if over := len(pts) - maxStatsPoints; over > 0 {
+		pts = pts[over:]
+	}
+	sig.Set(pts)
+}
+
+// computeIORates calculates network and disk throughput (bytes/sec) between two
+// cumulative Docker stats snapshots.
+func computeIORates(prev, cur docker.StatsSample, dt time.Duration) (netBps, diskBps float64) {
+	secs := dt.Seconds()
+	if secs <= 0 {
+		return 0, 0
+	}
+	prevNet := prev.NetworkRx + prev.NetworkTx
+	curNet := cur.NetworkRx + cur.NetworkTx
+	if curNet >= prevNet {
+		netBps = float64(curNet-prevNet) / secs
+	}
+	prevDisk := prev.BlockRead + prev.BlockWrite
+	curDisk := cur.BlockRead + cur.BlockWrite
+	if curDisk >= prevDisk {
+		diskBps = float64(curDisk-prevDisk) / secs
+	}
+	return netBps, diskBps
 }
 
 // tickStats starts one Stats sample request off the UI thread unless one is
@@ -129,6 +168,7 @@ func (a *App) tickStats() {
 		ctx, cancel := context.WithTimeout(pollerCtx, timeout)
 		defer cancel()
 		sample, err := engine.Stats(ctx, id)
+		now := time.Now()
 		a.post(func() {
 			dd := &a.detail
 			// Validate the request still belongs to the open container before
@@ -144,27 +184,39 @@ func (a *App) tickStats() {
 				a.noteDaemonError(err)
 				return
 			}
+			var netRate, diskRate float64
+			if dd.stats.hasPrev {
+				netRate, diskRate = computeIORates(dd.stats.prev, sample, now.Sub(dd.stats.prevAt))
+			}
+			dd.stats.prev = sample
+			dd.stats.prevAt = now
+			dd.stats.hasPrev = true
+
 			dd.stats.Sample.Set(sample)
 			dd.stats.State.Set(LoadLoaded)
 			dd.stats.Err.Set("")
-			points := append(append([]float64(nil), dd.stats.Points.Get()...), sample.CPUPercent)
-			if over := len(points) - maxStatsPoints; over > 0 {
-				points = points[over:]
-			}
-			dd.stats.Points.Set(points)
+			appendSeries(dd.stats.Points, sample.CPUPercent)
+			appendSeries(dd.stats.MemPoints, float64(sample.MemoryUsage))
+			appendSeries(dd.stats.NetRates, netRate)
+			appendSeries(dd.stats.DiskRates, diskRate)
 		})
 	})
 }
 
-// statsSection draws the live stats card: CPU, memory, network, PIDs, block
-// I/O and a small CPU history sparkline.
+// statsSection draws the OrbStack-inspired 2x2 live resource chart grid
+// (CPU, Memory, Network, Disk / Block I/O) plus PIDs and memory meter.
 func (a *App) statsSection() {
+	lang := a.lang.Peek()
 	st := &a.detail.stats
-	// Preserve the pointer's fraction of the plot as polling rebuilds the series.
-	hoverX := ui.NewSignal(float32(-1))
-	layout.Panel(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			sectionHeading("Resource usage", "activity")
+	hoverCPU := ui.NewSignal(float32(-1))
+	hoverMem := ui.NewSignal(float32(-1))
+	hoverNet := ui.NewSignal(float32(-1))
+	hoverDisk := ui.NewSignal(float32(-1))
+	narrow := ui.NewMemo(func() bool { return ui.Current().Size().Get().Width < 560 })
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			a.sectionHeading("Resource usage", "activity")
 			ui.Show(func() bool { return st.State.Get() == LoadLoading }, func() {
 				ui.Spinner().Style(s.Width(12), s.Height(12))
 			})
@@ -173,13 +225,17 @@ func (a *App) statsSection() {
 			if interval <= 0 {
 				interval = defaultStatsInterval
 			}
-			typography.Caption("every " + intervalLabel(interval)).Style(s.SingleLine(true))
+			everyText := "every " + intervalLabel(interval)
+			if lang == langZH {
+				everyText = "每 " + intervalLabel(interval)
+			}
+			typography.Caption(everyText).Style(s.SingleLine(true))
 		})
 
 		ui.Dynamic(func() {
 			switch st.State.Get() {
 			case LoadIdle:
-				ui.Text("Waiting for stats…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(tr(lang, "Waiting for stats…")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 				return
 			case LoadError:
 				if st.Err.Get() != "" {
@@ -190,33 +246,152 @@ func (a *App) statsSection() {
 				}
 			case LoadLoading, LoadLoaded:
 				if len(st.Points.Get()) == 0 {
-					ui.Text("Collecting stats…").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Text(tr(lang, "Collecting stats…")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 					return
 				}
 			}
 
 			sm := st.Sample.Get()
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				typography.Caption("CPU")
-				ui.Spacer()
-				ui.Textf("%.2f%%", sm.CPUPercent).Style(s.FontSize(18), s.FontWeight(600), s.FontFeatures("tnum"))
-			})
-			if len(st.Points.Get()) >= 2 {
-				cpuChart(st.Points.Get(), hoverX)
+			cpuPts := st.Points.Get()
+			memPts := st.MemPoints.Get()
+			netPts := st.NetRates.Get()
+			diskPts := st.DiskRates.Get()
+
+			latestNet := 0.0
+			if len(netPts) > 0 {
+				latestNet = netPts[len(netPts)-1]
 			}
-			statRow("Memory", formatBytes(int64(sm.MemoryUsage))+" / "+formatBytes(int64(sm.MemoryLimit)))
-			if sm.MemoryLimit > 0 {
-				limit := float64(sm.MemoryLimit)
-				ui.Meter(float64(sm.MemoryUsage), 0, limit, &ui.MeterLevels{
-					Warning:  0.8 * limit,
-					Critical: 0.95 * limit,
-				}).Label("Memory usage")
+			latestDisk := 0.0
+			if len(diskPts) > 0 {
+				latestDisk = diskPts[len(diskPts)-1]
 			}
-			statRow("Network", "rx "+formatBytes(int64(sm.NetworkRx))+" · tx "+formatBytes(int64(sm.NetworkTx)))
-			statRow("PIDs", fmt.Sprintf("%d", sm.PIDs))
-			statRow("Block I/O", "read "+formatBytes(int64(sm.BlockRead))+" · write "+formatBytes(int64(sm.BlockWrite)))
+
+			cpuCard := func() {
+				statsChartCard(
+					"CPU",
+					fmt.Sprintf("%.2f%%", sm.CPUPercent),
+					tr(lang, "CPU history"),
+					"CPU samples",
+					cpuPts,
+					cpuAxisMax(cpuPts),
+					s.Palette.Danger,
+					hoverCPU,
+					func(v float64) string { return fmt.Sprintf("%.2f%%", v) },
+					func(v float64) string { return fmt.Sprintf("%.0f%%", v) },
+					nil,
+				)
+			}
+			memCeiling := float64(sm.MemoryLimit)
+			if memCeiling <= 0 {
+				memCeiling = seriesAxisMax(memPts, 64*1024*1024)
+			}
+			memCard := func() {
+				statsChartCard(
+					tr(lang, "Memory"),
+					formatBytes(int64(sm.MemoryUsage))+" / "+formatBytes(int64(sm.MemoryLimit)),
+					tr(lang, "Memory history"),
+					"Memory samples",
+					memPts,
+					memCeiling,
+					s.Palette.Accent,
+					hoverMem,
+					func(v float64) string { return formatBytes(int64(v)) },
+					func(v float64) string { return formatBytes(int64(v)) },
+					nil,
+				)
+			}
+			netCard := func() {
+				statsChartCard(
+					tr(lang, "Network"),
+					formatRateBytes(latestNet),
+					"rx "+formatBytes(int64(sm.NetworkRx))+" · tx "+formatBytes(int64(sm.NetworkTx)),
+					"Network samples",
+					netPts,
+					seriesAxisMax(netPts, 1024),
+					s.Palette.Success,
+					hoverNet,
+					formatRateBytes,
+					formatRateBytes,
+					nil,
+				)
+			}
+			diskCard := func() {
+				statsChartCard(
+					tr(lang, "Block I/O"),
+					formatRateBytes(latestDisk),
+					"read "+formatBytes(int64(sm.BlockRead))+" · write "+formatBytes(int64(sm.BlockWrite)),
+					"Disk samples",
+					diskPts,
+					seriesAxisMax(diskPts, 1024),
+					s.Palette.Warning,
+					hoverDisk,
+					formatRateBytes,
+					formatRateBytes,
+					nil,
+				)
+			}
+
+			if narrow.Get() {
+				cpuCard()
+				memCard()
+				netCard()
+				diskCard()
+			} else {
+				// Row 1: CPU and Memory live chart cards (equal height).
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch), s.NoShrink(true)).Children(func() {
+					cpuCard()
+					memCard()
+				})
+				// Row 2: Network and Disk (Block I/O) live chart cards (equal height).
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Stretch), s.NoShrink(true)).Children(func() {
+					netCard()
+					diskCard()
+				})
+			}
+
+			// Compact summary panel for Memory limit meter & PIDs so all 4 chart cards stay identical in height.
+			layout.Panel(func() {
+				if sm.MemoryLimit > 0 {
+					limit := float64(sm.MemoryLimit)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+						typography.Caption(tr(lang, "Memory limit")).Style(s.Width(82), s.NoShrink(true), s.SingleLine(true))
+						ui.Meter(float64(sm.MemoryUsage), 0, limit, &ui.MeterLevels{
+							Warning:  0.8 * limit,
+							Critical: 0.95 * limit,
+						}).Label("Memory usage").Style(s.Grow(1), s.Basis(0))
+					})
+				}
+				statRow("PIDs", fmt.Sprintf("%d", sm.PIDs))
+			}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 12), s.Gap(6))
 		})
-	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
+	})
+}
+
+func statsChartCard(
+	title, value, subtitle, areaLabel string,
+	points []float64,
+	ceiling float64,
+	color s.Color,
+	hoverX *ui.Signal[float32],
+	formatVal func(float64) string,
+	formatTick func(float64) string,
+	footer func(),
+) {
+	layout.Panel(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			typography.Heading(title, 5).Style(s.SingleLine(true), s.FontWeight(600))
+			ui.Spacer()
+			ui.Text(value).Style(s.FontSize(14), s.FontWeight(600), s.FontFeatures("tnum"), s.SingleLine(true), s.Ellipsis("…")).Tooltip(value)
+		})
+		if len(points) >= 2 {
+			areaChart(subtitle, areaLabel, points, ceiling, color, hoverX, formatVal, formatTick)
+		} else {
+			typography.Caption(subtitle).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(subtitle)
+		}
+		if footer != nil {
+			footer()
+		}
+	}).Style(s.Grow(1), s.Basis(0), s.Width(s.Fill), s.MinWidth(200), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
 }
 
 // statRow is one label/value line of the stats card.
@@ -243,16 +418,38 @@ func cpuAxisMax(points []float64) float64 {
 	return max
 }
 
-// cpuChart draws the rolling CPU percentage as a line in a small plot scaled
-// from 0 to the observed maximum (at least 100%).
-func cpuChart(points []float64, hoverX *ui.Signal[float32]) {
-	// Copy the samples: the Draw callback may run on later frames, after the
-	// view has appended new ones.
+func seriesAxisMax(points []float64, floor float64) float64 {
+	max := floor
+	for _, v := range points {
+		if v > max {
+			max = v
+		}
+	}
+	if max <= 0 {
+		return 1
+	}
+	return max * 1.15
+}
+
+// areaChart draws an OrbStack-style filled area + line sparkline scaled from 0
+// to ceiling, with interactive pointer hover scrubbing.
+func areaChart(
+	label, areaLabel string,
+	points []float64,
+	ceiling float64,
+	color s.Color,
+	hoverX *ui.Signal[float32],
+	formatVal func(float64) string,
+	formatTick func(float64) string,
+) {
 	pts := append([]float64(nil), points...)
-	ceiling := cpuAxisMax(pts)
+	if ceiling <= 0 {
+		ceiling = 1
+	}
 	y := chart.NewLinear(0, ceiling)
 	xs := make([]float32, len(pts))
 	ys := make([]float32, len(pts))
+	zeros := make([]float32, len(pts))
 	for i, v := range pts {
 		if len(pts) > 1 {
 			xs[i] = float32(i) / float32(len(pts)-1)
@@ -264,11 +461,8 @@ func cpuChart(points []float64, hoverX *ui.Signal[float32]) {
 			v = ceiling
 		}
 		ys[i] = y.At(v)
+		zeros[i] = y.At(0)
 	}
-	// Sparkline auto-scales to the sample extent. Keep the labeled zero
-	// baseline and multicore scale, and show the exact sample under the pointer.
-	// MyGO rechecks hover after layout but skips leave on a destroyed plot.
-	// Only reuse the pointer fraction if this plot is still under the pointer.
 	hovered := ui.NewSignal(false)
 	hot := ui.NewMemo(func() int {
 		x := hoverX.Get()
@@ -277,24 +471,24 @@ func cpuChart(points []float64, hoverX *ui.Signal[float32]) {
 		}
 		return int(math.Round(float64(x) * float64(len(pts)-1)))
 	})
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-		typography.Caption("CPU history")
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		typography.Caption(label).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(label)
 		ui.Spacer()
 		ui.Text(func() string {
 			if i := hot.Get(); i >= 0 {
-				return fmt.Sprintf("%d / %d · %.2f%%", i+1, len(pts), pts[i])
+				return fmt.Sprintf("%d / %d · %s", i+1, len(pts), formatVal(pts[i]))
 			}
 			return ""
-		}).Style(s.FontSize(11), s.FontFeatures("tnum"))
+		}).Style(s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true))
 	})
 	chart.Plot(chart.Axes{
-		Left: []chart.Tick{{At: 0, Label: "0%"}, {At: 1, Label: fmt.Sprintf("%.0f%%", ceiling)}},
+		Left: []chart.Tick{{At: 0, Label: "0"}, {At: 1, Label: formatTick(ceiling)}},
 		Label: func(_ chart.Side, tick chart.Tick) {
 			ui.Text(tick.Label).Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 		},
 	}, func(area ui.Element) {
 		size := area.Size()
-		area.Role(ui.RoleImage).Label("CPU samples").OnPointerMove(func(x, _ float32) {
+		area.Role(ui.RoleImage).Label(areaLabel).OnPointerMove(func(x, _ float32) {
 			if w := size.Peek().Width; w > 0 {
 				hoverX.Set(min(max(x/w, 0), 1))
 			}
@@ -307,15 +501,16 @@ func cpuChart(points []float64, hoverX *ui.Signal[float32]) {
 		ui.Effect(func() { hot.Get(); area.Repaint() })
 		area.Draw(func(p *ui.Painter, r ui.Rect) {
 			p.Line(r.X, chart.Y(r, 0), r.X+r.W, chart.Y(r, 0), 1, s.Palette.Border)
-			p.StrokePath(chart.Line(r, xs, ys, chart.CurveLinear), 2, s.Palette.Accent)
+			p.FillPath(chart.Area(r, xs, zeros, ys, chart.CurveLinear), color.Alpha(0.16))
+			p.StrokePath(chart.Line(r, xs, ys, chart.CurveLinear), 2, color)
 			if i := hot.Peek(); i >= 0 {
-				x, y := chart.X(r, xs[i]), chart.Y(r, ys[i])
+				x, py := chart.X(r, xs[i]), chart.Y(r, ys[i])
 				p.Line(x, r.Y, x, r.Y+r.H, 1, s.Palette.TextMuted)
-				p.FillPath(new(ui.Path).Circle(x, y, 5), s.Palette.Surface)
-				p.FillPath(new(ui.Path).Circle(x, y, 3), s.Palette.Accent)
+				p.FillPath(new(ui.Path).Circle(x, py, 5), s.Palette.Surface)
+				p.FillPath(new(ui.Path).Circle(x, py, 3), color)
 			}
 		})
-	}).Style(s.Height(42), s.Gap(4)).Label("CPU history")
+	}).Style(s.Height(68), s.Gap(4)).Label(label)
 }
 
 // intervalLabel renders a poll interval compactly ("2s", "500ms").

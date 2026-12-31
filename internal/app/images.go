@@ -13,7 +13,6 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/feedback"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
-	"github.com/ELY-Open-Source/CrychicUI/navigation"
 	"github.com/ELY-Open-Source/CrychicUI/overlay"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo"
@@ -70,16 +69,49 @@ func splitRepoTag(rt string) (repo, tag string) {
 	return rt, "<none>"
 }
 
-// filteredImageRows returns the image rows matching the filter box.
+const (
+	imgFilterAll      = "All"
+	imgFilterInUse    = "In Use"
+	imgFilterUnused   = "Unused"
+	imgFilterDangling = "Dangling"
+)
+
+var imageUsageFilterOptions = []string{imgFilterAll, imgFilterInUse, imgFilterUnused, imgFilterDangling}
+
+func imageRowInUse(containers []container.Summary, r imageRow) bool {
+	if r.img.Containers > 0 {
+		return true
+	}
+	return len(imageUsers(containers, r.img.ID, r.ref)) > 0
+}
+
+// filteredImageRows returns the image rows matching the search and usage filters.
 func (a *App) filteredImageRows() []imageRow {
 	rows := imageRowsOf(a.images.Get())
 	q := strings.ToLower(strings.TrimSpace(a.imageFilter.Get()))
-	if q == "" {
+	st := a.imageUsageFilter.Get()
+	if q == "" && (st == "" || st == imgFilterAll) {
 		return rows
 	}
+	ctrs := a.containers.Get()
 	out := make([]imageRow, 0, len(rows))
 	for _, r := range rows {
-		if strings.Contains(strings.ToLower(r.repo), q) ||
+		switch st {
+		case imgFilterInUse:
+			if !imageRowInUse(ctrs, r) {
+				continue
+			}
+		case imgFilterUnused:
+			if imageRowInUse(ctrs, r) {
+				continue
+			}
+		case imgFilterDangling:
+			if r.repo != "<none>" {
+				continue
+			}
+		}
+		if q == "" ||
+			strings.Contains(strings.ToLower(r.repo), q) ||
 			strings.Contains(strings.ToLower(r.tag), q) ||
 			strings.Contains(strings.ToLower(r.img.ID), q) {
 			out = append(out, r)
@@ -88,21 +120,26 @@ func (a *App) filteredImageRows() []imageRow {
 	return out
 }
 
-// imagesView draws the image list with its filter, load, prune and remove actions.
+// imagesView draws the image list with filter, usage filter, load, prune and pull dialog trigger.
 func (a *App) imagesView() {
-	listToolbar("Images", a.imageFilter, a.imagesState, a.RefreshImages, func() {
-		button.LoadingButton("Load .tar", a.imgTransferBusy, a.loadImageTar).Key("images-load").Disabled(a.imgTransferBusy)
-		button.LoadingButton("Prune", a.pruning, a.askPruneImages).Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded })
+	lang := a.lang.Peek()
+	a.listToolbar("Images", a.imageFilter, a.imagesState, a.RefreshImages, func() {
+		translatedDropdown("Image usage", imageUsageFilterOptions, a.imageUsageFilter, lang, nil).
+			Key("images-usage-filter").
+			Style(s.Width(92), s.MinWidth(80), s.Height(30), s.Padding(2, 6))
+		button.LoadingButton(tr(lang, "Load .tar"), a.imgTransferBusy, a.loadImageTar).Key("images-load").Disabled(a.imgTransferBusy)
+		button.LoadingButton(tr(lang, "Prune"), a.pruning, a.askPruneImages).Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded })
+		button.Solid(tr(lang, "Pull image"), a.openPullDialog).Key("images-open-pull")
 	})
-	a.pullBar()
+	a.pullStatusBanner()
 
 	compact := compactWindow()
 	ui.Dynamic(func() {
 		switch a.imagesState.Get() {
 		case LoadIdle:
-			ui.Text("Images have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Images have not been loaded yet.")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadLoading:
-			ui.Text("Loading images…").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Loading images…")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadError:
 			a.errorState("Could not load images", a.imagesErr.Get(), a.imagesErrKind.Get() == docker.KindUnavailable, a.retry(pageImages))
 		case LoadLoaded:
@@ -113,37 +150,76 @@ func (a *App) imagesView() {
 
 // imageTable renders the loaded images as a table.
 func (a *App) imageTable(compact bool) {
-	total := len(imageRowsOf(a.images.Get()))
+	lang := a.lang.Peek()
+	allImgs := a.images.Get()
+	total := len(imageRowsOf(allImgs))
 	rows := a.sortedImageRows(a.filteredImageRows())
-	label := plural(len(rows), "image", "images")
-	if a.imageFilter.Get() != "" && total > 0 {
-		label = fmt.Sprintf("%d of %s", len(rows), plural(total, "image", "images"))
+	ctrs := a.containers.Get()
+	filtered := a.imageFilter.Get() != "" || (a.imageUsageFilter.Get() != "" && a.imageUsageFilter.Get() != imgFilterAll)
+	label := trPlural(lang, len(rows), "image", "images", "个镜像")
+	if filtered && total > 0 {
+		if lang == langZH {
+			label = fmt.Sprintf("%d / %d 个镜像", len(rows), total)
+		} else {
+			label = fmt.Sprintf("%d of %s", len(rows), plural(total, "image", "images"))
+		}
 	}
-	typography.Caption(label).Style(s.NoShrink(true))
+	var totalBytes int64
+	for _, im := range allImgs {
+		if im.Size > 0 {
+			totalBytes += im.Size
+		}
+	}
+	visibleRefs := make([]string, len(rows))
+	for i, r := range rows {
+		visibleRefs[i] = r.ref
+	}
+	extraMeta := ""
+	if totalBytes > 0 {
+		extraMeta = trTotalSize(lang, totalBytes)
+	}
+	a.tableControlBar(
+		"imgs-select-all",
+		visibleRefs,
+		a.selectedImages,
+		label,
+		extraMeta,
+		func() int { return len(a.selectedImageRefs()) },
+		a.bulkImgBusy,
+		"Removing selected images…",
+		func() {
+			button.Destructive(tr(lang, "Remove selected"), a.askBulkRemoveImages).Key("bulk-img-remove").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
+			button.Ghost(tr(lang, "Clear"), func() { a.selectedImages.Set(map[string]bool{}) }).Key("bulk-img-clear").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 8), s.FontSize(11.5))
+		},
+	)
 
 	if total == 0 {
-		feedback.EmptyState("layers", "No images", "Enter an image reference above and choose Pull.", "", nil)
+		feedback.EmptyState("layers", tr(lang, "No images"), tr(lang, "Enter an image reference above and choose Pull."), "", nil)
 		return
 	}
 
 	if len(rows) == 0 {
-		feedback.EmptyState("search", "No images match the filter.", "", "Clear filter", func() { a.imageFilter.Set("") })
+		feedback.EmptyState("search", tr(lang, "No images match the filter."), "", tr(lang, "Clear filter"), func() {
+			a.imageFilter.Set("")
+			a.imageUsageFilter.Set(imgFilterAll)
+		})
 		return
 	}
 
-	a.bulkImagesBar()
-
-	tagWidth, createdWidth, actionsWidth := float32(110), float32(160), float32(142)
+	repoMin := float32(140)
+	tagWidth, statusWidth, idWidth, sizeWidth, createdWidth, actionsWidth := float32(94), float32(76), float32(92), float32(80), float32(146), float32(138)
 	if compact {
-		tagWidth, createdWidth, actionsWidth = 74, 92, 86
+		repoMin = 78
+		tagWidth, statusWidth, idWidth, sizeWidth, createdWidth, actionsWidth = 58, 62, 74, 66, 72, 78
 	}
 	cols := []ui.TableColumn{
-		{Title: "Repository", ID: "repo", MinWidth: 120, Sortable: true},
-		{Title: "Tag", ID: "tag", Width: tagWidth, Sortable: true},
-		{Title: "ID", ID: "id", Width: 104},
-		{Title: "Size", ID: "size", Width: 86, Align: s.End, Sortable: true},
-		{Title: "Created", ID: "created", Width: createdWidth, Sortable: true},
-		{Title: "Actions", ID: "actions", Width: actionsWidth, Fixed: true},
+		{Title: tr(lang, "Repository"), ID: "repo", MinWidth: repoMin, Sortable: true},
+		{Title: tr(lang, "Tag"), ID: "tag", Width: tagWidth, Sortable: true},
+		{Title: tr(lang, "Status"), ID: "status", Width: statusWidth},
+		{Title: "ID", ID: "id", Width: idWidth},
+		{Title: tr(lang, "Size"), ID: "size", Width: sizeWidth, Align: s.End, Sortable: true},
+		{Title: tr(lang, "Created"), ID: "created", Width: createdWidth, Sortable: true},
+		{Title: tr(lang, "Actions"), ID: "actions", Width: actionsWidth, Fixed: true},
 	}
 	data.DataTable("Images", rows, func(r imageRow) string { return r.ref }, cols, func(r imageRow, col int) {
 		switch col {
@@ -153,11 +229,13 @@ func (a *App) imageTable(compact bool) {
 				ui.Dynamic(func() {
 					sel := a.selectedImages.Get()[row.ref]
 					glyph := "square"
+					col := s.Palette.TextMuted
 					if sel {
 						glyph = "square-check"
+						col = s.Palette.Accent
 					}
 					button.IconButton("Select "+row.ref, glyph, func() { a.toggleImageSelected(row.ref) }).
-						Key("img-sel:"+row.ref).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent))
+						Key("img-sel:"+row.ref).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(col))
 				})
 				button.Ghost(row.repo, func() { a.openImage(row) }).
 					Key("img-open:"+row.ref).Label("Inspect "+row.ref).
@@ -167,14 +245,20 @@ func (a *App) imageTable(compact bool) {
 		case 1:
 			ui.Text(r.tag).Style(s.FontSize(12), s.SingleLine(true), s.Ellipsis("…")).Tooltip(r.tag)
 		case 2:
+			if imageRowInUse(ctrs, r) {
+				display.Badge(tr(lang, "In Use"), display.BadgeOptions{Variant: display.BadgeSuccess}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+			} else {
+				display.Badge(tr(lang, "Unused"), display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+			}
+		case 3:
 			id := shortImageID(r.img.ID)
 			ui.Text(id).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(r.img.ID)
-		case 3:
-			ui.Text(formatBytes(r.img.Size)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 4:
+			ui.Text(formatBytes(r.img.Size)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		case 5:
 			created := formatUnix(r.img.Created)
 			ui.Text(created).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(created)
-		case 5:
+		case 6:
 			ui.Dynamic(func() {
 				if pending := a.pendingImg.Get()[r.ref]; pending != "" {
 					ui.Text(pending+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -182,8 +266,8 @@ func (a *App) imageTable(compact bool) {
 				}
 				ref := r.ref
 				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					actionButton(compact, "Run", "img-run:"+ref, func() { a.openCreateFormWithImage(ref) })
-					actionButton(compact, actionRemove, "img-remove:"+ref, func() { a.askRemoveImage(ref) })
+					a.actionButton(compact, "Run", "img-run:"+ref, func() { a.openCreateFormWithImage(ref) })
+					a.actionButton(compact, actionRemove, "img-remove:"+ref, func() { a.askRemoveImage(ref) })
 				})
 			})
 		}
@@ -240,26 +324,6 @@ func (a *App) selectedImageRefs() []string {
 		}
 	}
 	return out
-}
-
-func (a *App) bulkImagesBar() {
-	ui.Dynamic(func() {
-		refs := a.selectedImageRefs()
-		if len(refs) == 0 {
-			return
-		}
-		busy := a.bulkImgBusy.Get()
-		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Accent.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.3))).Children(func() {
-			display.Badge(fmt.Sprintf("%d selected", len(refs)), display.BadgeOptions{Variant: display.BadgeNeutral})
-			ui.Spacer()
-			if busy {
-				typography.Caption("Removing selected images…")
-				return
-			}
-			button.Destructive("Remove selected", a.askBulkRemoveImages).Key("bulk-img-remove").Style(s.Height(26), s.Padding(2, 8))
-			button.Ghost("Clear", func() { a.selectedImages.Set(map[string]bool{}) }).Key("bulk-img-clear").Style(s.Height(26), s.Padding(2, 8))
-		})
-	})
 }
 
 func (a *App) askBulkRemoveImages() {
@@ -417,6 +481,7 @@ func (a *App) pruneImages() {
 const (
 	imgTabInfo   = "Info"
 	imgTabLayers = "Layers"
+	imgTabFiles  = "Files"
 )
 
 // openImage opens the Image Detail view and loads its inspect metadata and layer history.
@@ -430,14 +495,27 @@ func (a *App) openImage(r imageRow) {
 	d.History.Set(nil)
 	d.Err.Set("")
 	d.ErrKind.Set(docker.Kind(""))
+	a.prepareImageFiles(r.img.ID, r.ref)
 	a.page.Set(pageImageDetail)
 	a.sidebarSel.Set(string(pageImageDetail))
 	a.notice.Set(notice{})
 	a.refreshImageDetail()
 }
 
+func (a *App) prepareImageFiles(imgID, ref string) {
+	cid := ""
+	for _, ct := range imageUsers(a.containers.Peek(), imgID, ref) {
+		if ct.State == container.StateRunning {
+			cid = ct.ID
+			break
+		}
+	}
+	a.imgDetail.files.reset(cid, "/", "")
+}
+
 func (a *App) backToImages() {
 	a.imgDetail.Seq++
+	a.imgDetail.files.stop()
 	a.page.Set(pageImages)
 	a.sidebarSel.Set(string(pageImages))
 	a.notice.Set(notice{})
@@ -516,21 +594,33 @@ func cleanLayerCmd(cmd string) string {
 }
 
 func (a *App) imageDetailView() {
+	lang := a.lang.Peek()
 	d := &a.imgDetail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		button.IconLabel("Back", "arrow-left", a.backToImages)
+		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToImages)
 		typography.Heading(d.Ref, 3).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.Ref)
 		ui.Spacer()
-		button.Solid("Run", func() { a.openCreateFormWithImage(d.Ref.Get()) }).Key("img-detail-run")
-		button.IconLabel("Tag", "tag", func() { a.openImageTagForm(d.Ref.Get()) }).Key("img-detail-tag")
-		button.IconLabel("Save .tar", "save", func() { a.saveImageTar(d.Ref.Get()) }).Key("img-detail-save").Disabled(a.imgTransferBusy)
-		button.RefreshButton("Refresh", func() bool { return d.State.Get() == LoadLoading }, a.refreshImageDetail)
+		button.Solid(tr(lang, "Run"), func() { a.openCreateFormWithImage(d.Ref.Get()) }).Key("img-detail-run")
+		ui.Show(func() bool {
+			r := d.Ref.Get()
+			return r != "" && !strings.HasPrefix(r, "sha256:") && !strings.HasPrefix(r, "<none>")
+		}, func() {
+			button.IconLabel(tr(lang, "Pull update"), "download", func() {
+				ref := d.Ref.Get()
+				a.backToImages()
+				a.pullRef.Set(ref)
+				a.pullImage()
+			}).Key("img-detail-pull")
+		})
+		button.IconLabel(tr(lang, "Tag"), "tag", func() { a.openImageTagForm(d.Ref.Get()) }).Key("img-detail-tag")
+		button.IconLabel(tr(lang, "Save .tar"), "save", func() { a.saveImageTar(d.Ref.Get()) }).Key("img-detail-save").Disabled(a.imgTransferBusy)
+		button.RefreshButton(tr(lang, "Refresh"), func() bool { return d.State.Get() == LoadLoading }, a.refreshImageDetail)
 	})
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		typography.Caption(func() string { return "Image " + shortImageID(d.ID.Get()) }).Style(s.SingleLine(true))
+		typography.Caption(func() string { return tr(lang, "Image") + " " + shortImageID(d.ID.Get()) }).Style(s.SingleLine(true))
 		ui.Spacer()
-		button.CopyButton("Copy ID", d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-		actionButton(false, actionRemove, "img-detail-remove", func() {
+		button.CopyButton(tr(lang, "Copy ID"), d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+		a.actionButton(false, actionRemove, "img-detail-remove", func() {
 			ref := d.Ref.Get()
 			a.confirm.Set(&Confirm{
 				Title:       fmt.Sprintf("Remove image %q?", ref),
@@ -548,7 +638,7 @@ func (a *App) imageDetailView() {
 	ui.Dynamic(func() {
 		switch d.State.Get() {
 		case LoadIdle, LoadLoading:
-			ui.Text("Loading image details…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Loading image details…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
 		case LoadError:
 			a.errorState("Could not inspect image", d.Err.Get(), d.ErrKind.Get() == docker.KindUnavailable, func() {
@@ -557,11 +647,26 @@ func (a *App) imageDetailView() {
 			})
 			return
 		}
-		navigation.UnderlineTabs("Image sections", []string{imgTabInfo, imgTabLayers}, d.Tab).Style(s.NoShrink(true))
+		translatedTabs("Image sections", []string{imgTabInfo, imgTabLayers, imgTabFiles}, d.Tab, lang).Style(s.NoShrink(true))
+		ui.Watch(d.Tab.Get, func(tab, prev string) {
+			if tab == imgTabFiles && d.files.State.Peek() == LoadIdle {
+				a.loadResourceFiles(&d.files, "/")
+			}
+		})
 		ui.DynamicOn(d.Tab.Get, func(tab string) {
-			if tab == imgTabLayers {
+			switch tab {
+			case imgTabLayers:
 				a.imageLayersSection()
-			} else {
+			case imgTabFiles:
+				a.resourceFilesView(
+					"img-files",
+					&d.files,
+					tr(lang, "No running container for this image"),
+					tr(lang, "Start a container using this image to browse its live filesystem."),
+					tr(lang, "Run container"),
+					func() { a.openCreateFormWithImage(d.Ref.Peek()) },
+				)
+			default:
 				a.imageInfoSection()
 			}
 		})
@@ -569,51 +674,57 @@ func (a *App) imageDetailView() {
 }
 
 func (a *App) imageInfoSection() {
+	lang := a.lang.Peek()
 	d := &a.imgDetail
 	ui.Dynamic(func() {
 		ins := d.Inspect.Get()
 		users := imageUsers(a.containers.Get(), ins.ID, d.Ref.Get())
 		layout.Panel(func() {
-			sectionHeading("Image details", "layers")
+			a.sectionHeading("Image details", "layers")
 			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 					inspectRow("ID", ins.ID, true)
 					if len(ins.RepoTags) > 0 {
-						inspectRow("Tags", strings.Join(ins.RepoTags, ", "), false)
+						inspectRow(tr(lang, "Tags"), strings.Join(ins.RepoTags, ", "), false)
 					}
 					platform := strings.Trim(ins.Os+"/"+ins.Architecture, "/")
 					if ins.Variant != "" {
 						platform += "/" + ins.Variant
 					}
 					if platform != "" {
-						inspectRow("Platform", platform, false)
+						inspectRow(tr(lang, "Platform"), platform, false)
 					}
-					inspectRow("Size", formatBytes(ins.Size), false)
-					inspectRow("Created", formatTimeRFC3339(ins.Created), false)
+					inspectRow(tr(lang, "Size"), formatBytes(ins.Size), false)
+					inspectRow(tr(lang, "Created"), formatTimeRFC3339(ins.Created), false)
 					if ins.Config != nil {
 						if len(ins.Config.Entrypoint) > 0 {
-							inspectRow("Entrypoint", strings.Join(ins.Config.Entrypoint, " "), true)
+							inspectRow(tr(lang, "Entrypoint"), strings.Join(ins.Config.Entrypoint, " "), true)
 						}
 						if len(ins.Config.Cmd) > 0 {
-							inspectRow("Command", strings.Join(ins.Config.Cmd, " "), true)
+							inspectRow(tr(lang, "Command"), strings.Join(ins.Config.Cmd, " "), true)
 						}
 						if ins.Config.WorkingDir != "" {
-							inspectRow("Working dir", ins.Config.WorkingDir, true)
+							inspectRow(tr(lang, "Working dir"), ins.Config.WorkingDir, true)
 						}
+						user := strings.TrimSpace(ins.Config.User)
+						if user == "" {
+							user = "root"
+						}
+						inspectRow(tr(lang, "User"), user, false)
 						if len(ins.Config.ExposedPorts) > 0 {
 							ports := make([]string, 0, len(ins.Config.ExposedPorts))
 							for p := range ins.Config.ExposedPorts {
 								ports = append(ports, p)
 							}
 							sort.Strings(ports)
-							inspectRow("Exposed", strings.Join(ports, ", "), true)
+							inspectRow(tr(lang, "Exposed"), strings.Join(ports, ", "), true)
 						}
 					}
 
 					ui.Box().Style(s.Height(6))
-					sectionHeading("Used by", "box")
+					a.sectionHeading("Used by", "box")
 					if len(users) == 0 {
-						typography.Caption("No containers currently use this image.")
+						typography.Caption(tr(lang, "No containers currently use this image."))
 					} else {
 						for _, ct := range users {
 							c := ct
@@ -628,7 +739,7 @@ func (a *App) imageInfoSection() {
 
 					if ins.Config != nil && len(ins.Config.Env) > 0 {
 						ui.Box().Style(s.Height(6))
-						sectionHeading("Environment", "key")
+						a.sectionHeading("Environment", "key")
 						envs := append([]string(nil), ins.Config.Env...)
 						sort.Strings(envs)
 						for _, kv := range envs {
@@ -643,7 +754,7 @@ func (a *App) imageInfoSection() {
 
 					if ins.Config != nil && len(ins.Config.Labels) > 0 {
 						ui.Box().Style(s.Height(6))
-						sectionHeading("Labels", "tag")
+						a.sectionHeading("Labels", "tag")
 						keys := make([]string, 0, len(ins.Config.Labels))
 						for k := range ins.Config.Labels {
 							keys = append(keys, k)
@@ -653,47 +764,288 @@ func (a *App) imageInfoSection() {
 							inspectRow(k, ins.Config.Labels[k], true)
 						}
 					}
+					if ins.Config != nil && len(ins.Config.Volumes) > 0 {
+						ui.Box().Style(s.Height(6))
+						a.sectionHeading("Volumes", "database")
+						vols := make([]string, 0, len(ins.Config.Volumes))
+						for vp := range ins.Config.Volumes {
+							vols = append(vols, vp)
+						}
+						sort.Strings(vols)
+						for _, vp := range vols {
+							inspectRow(tr(lang, "Mount"), vp, true)
+						}
+					}
 				})
 			})
 		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
 	})
 }
 
+// imageLayerStep is one chronological step (1..N, oldest first) in an image's
+// build history.
+type imageLayerStep struct {
+	Num       int
+	Command   string
+	Size      int64
+	Created   int64
+	Comment   string
+	Tags      []string
+	IsBase    bool
+	SizeRatio float32 // 0..1 relative to the largest layer in the image
+}
+
+type imageLayerSplit struct {
+	Added      []imageLayerStep
+	Base       []imageLayerStep
+	AddedFS    int
+	BaseFS     int
+	TotalFS    int
+	AddedSize  int64
+	BaseSize   int64
+	TotalSize  int64
+	MaxLayerSz int64
+}
+
+// splitImageLayers converts Docker's newest-first ImageHistory slice into
+// chronological steps and partitions earlier base-image layers from layers
+// added in the target image.
+func splitImageLayers(hist []image.HistoryResponseItem) imageLayerSplit {
+	n := len(hist)
+	if n == 0 {
+		return imageLayerSplit{}
+	}
+	// Reverse into chronological order (1 = oldest base layer, N = newest).
+	steps := make([]imageLayerStep, n)
+	var maxSz int64
+	for i := 0; i < n; i++ {
+		h := hist[n-1-i]
+		steps[i] = imageLayerStep{
+			Num:     i + 1,
+			Command: cleanLayerCmd(h.CreatedBy),
+			Size:    h.Size,
+			Created: h.Created,
+			Comment: h.Comment,
+			Tags:    h.Tags,
+		}
+		if h.Size > maxSz {
+			maxSz = h.Size
+		}
+	}
+
+	// Detect boundary between base image layers and layers added in this image:
+	// 1. If a layer earlier than the final layer carries its own RepoTags (a
+	//    tagged base image), everything up to and including it is base.
+	// 2. Otherwise, if there is a significant timestamp jump (> 1 hour) between
+	//    an earlier group of layers and the final build, treat the earlier
+	//    layers as the base image.
+	baseEnd := 0 // exclusive index into steps
+	for i := 0; i < n-1; i++ {
+		if len(steps[i].Tags) > 0 {
+			baseEnd = i + 1
+		}
+	}
+	if baseEnd == 0 && n >= 2 {
+		// Look for the last timestamp gap > 1 hour before newer layers.
+		for i := 1; i < n; i++ {
+			if steps[i-1].Created > 0 && steps[i].Created > 0 && steps[i].Created-steps[i-1].Created >= 3600 {
+				baseEnd = i
+			}
+		}
+	}
+	// Don't mark everything as base.
+	if baseEnd >= n {
+		baseEnd = 0
+	}
+
+	var res imageLayerSplit
+	res.MaxLayerSz = maxSz
+	for i := range steps {
+		if maxSz > 0 && steps[i].Size > 0 {
+			ratio := float32(steps[i].Size) / float32(maxSz)
+			if ratio < 0.04 {
+				ratio = 0.04
+			}
+			steps[i].SizeRatio = ratio
+		}
+		if i < baseEnd {
+			steps[i].IsBase = true
+			res.Base = append(res.Base, steps[i])
+			res.BaseSize += steps[i].Size
+			if steps[i].Size > 0 {
+				res.BaseFS++
+			}
+		} else {
+			res.Added = append(res.Added, steps[i])
+			res.AddedSize += steps[i].Size
+			if steps[i].Size > 0 {
+				res.AddedFS++
+			}
+		}
+		res.TotalSize += steps[i].Size
+		if steps[i].Size > 0 {
+			res.TotalFS++
+		}
+	}
+	return res
+}
+
 func (a *App) imageLayersSection() {
+	d := &a.imgDetail
 	ui.Dynamic(func() {
-		hist := a.imgDetail.History.Get()
+		hist := d.History.Get()
+		ins := d.Inspect.Get()
+		lang := a.lang.Get()
 		if len(hist) == 0 {
-			feedback.EmptyState("layers", "No layer history", "The daemon did not report history for this image.", "", nil)
+			feedback.EmptyState("layers", tr(lang, "No layer history"), tr(lang, "The daemon did not report history for this image."), "", nil)
 			return
 		}
-		type layerRow struct {
-			idx  int
-			item image.HistoryResponseItem
+		sp := splitImageLayers(hist)
+		totalSz := ins.Size
+		if totalSz <= 0 {
+			totalSz = sp.TotalSize
 		}
-		rows := make([]layerRow, len(hist))
-		for i, h := range hist {
-			rows[i] = layerRow{idx: i, item: h}
+		platform := strings.Trim(ins.Os+"/"+ins.Architecture, "/")
+		if ins.Variant != "" {
+			platform += "/" + ins.Variant
 		}
-		cols := []ui.TableColumn{
-			{Title: "#", Width: 44},
-			{Title: "Instruction", MinWidth: 180},
-			{Title: "Size", Width: 90, Align: s.End},
-			{Title: "Created", Width: 164},
-		}
-		data.DataTable("Image layers", rows, func(r layerRow) int { return r.idx }, cols, func(r layerRow, col int) {
-			switch col {
-			case 0:
-				ui.Text(fmt.Sprintf("%d", len(rows)-r.idx)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			case 1:
-				cmd := cleanLayerCmd(r.item.CreatedBy)
-				ui.Text(cmd).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(cmd)
-			case 2:
-				ui.Text(formatBytes(r.item.Size)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			case 3:
-				ui.Text(formatUnix(r.item.Created)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			}
-		}, data.DataTableOptions[int]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				// Top summary strip: total size, layer count, added size, platform.
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12), s.Padding(2, 4), s.NoShrink(true)).Children(func() {
+					ui.Text(formatBytes(totalSz)).Style(s.FontSize(12.5), s.FontWeight(650), s.FontFeatures("tnum"), s.SingleLine(true))
+					ui.Text(fmt.Sprintf("%d %s", sp.TotalFS, tr(lang, "layers"))).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"), s.SingleLine(true))
+					if len(sp.Base) > 0 && sp.AddedSize > 0 {
+						ui.Text(fmt.Sprintf("%s %s", formatBytes(sp.AddedSize), tr(lang, "added in this image"))).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"), s.SingleLine(true))
+					}
+					ui.Spacer()
+					if platform != "" {
+						display.Badge(platform, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.Padding(1, 7))
+					}
+				})
+
+				// Added in this image panel.
+				if len(sp.Added) > 0 {
+					a.imageLayerGroupPanel(
+						tr(lang, "Added in this image"),
+						fmt.Sprintf("%d %s · %s", sp.AddedFS, tr(lang, "layers"), formatBytes(sp.AddedSize)),
+						sp.Added,
+						s.Palette.Accent,
+						lang,
+					)
+				}
+
+				// From base image panel.
+				if len(sp.Base) > 0 {
+					a.imageLayerGroupPanel(
+						tr(lang, "From base image"),
+						fmt.Sprintf("%d %s · %s", sp.BaseFS, tr(lang, "layers"), formatBytes(sp.BaseSize)),
+						sp.Base,
+						s.Palette.TextMuted,
+						lang,
+					)
+				}
+
+				// Bottom "How it runs" runtime configuration panel.
+				a.imageRuntimePanel(ins, lang)
+			})
+		})
 	})
+}
+
+func (a *App) imageLayerGroupPanel(title, meta string, steps []imageLayerStep, barColor s.Color, lang string) {
+	layout.Panel(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+			typography.Heading(title, 5).Style(s.SingleLine(true), s.FontWeight(600))
+			ui.Spacer()
+			typography.Caption(meta).Style(s.FontFeatures("tnum"), s.SingleLine(true))
+		})
+		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+			for i, step := range steps {
+				st := step
+				rowBg := s.Transparent
+				if i%2 == 1 {
+					rowBg = s.Palette.Background.Alpha(0.45)
+				}
+				tip := st.Command
+				if st.Created > 0 {
+					tip += "\n" + formatUnix(st.Created)
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(5, 6), s.Radius(5), s.Background(rowBg)).Children(func() {
+					ui.Text(fmt.Sprintf("%d", st.Num)).Style(s.Width(24), s.NoShrink(true), s.Font("monospace"), s.FontSize(11.5), s.TextAlign(s.End), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"))
+					cmdColor := s.Palette.Text
+					if st.Size <= 0 {
+						cmdColor = s.Palette.TextMuted
+					}
+					ui.Text(st.Command).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(cmdColor), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(tip)
+
+					// Right column: size + proportional bar, or "Config" for 0-byte metadata steps.
+					ui.Column().Style(s.Width(104), s.NoShrink(true), s.Align(s.End), s.Gap(3)).Children(func() {
+						if st.Size > 0 {
+							ui.Text(formatBytes(st.Size)).Style(s.FontSize(11.5), s.FontWeight(550), s.FontFeatures("tnum"), s.SingleLine(true))
+							// Proportional size bar.
+							ui.Row().Style(s.Width(104), s.Height(3), s.Radius(2), s.Background(s.Palette.Border.Alpha(0.5))).Children(func() {
+								barW := float32(104) * st.SizeRatio
+								if barW < 4 {
+									barW = 4
+								}
+								ui.Box().Style(s.Width(barW), s.Height(3), s.Radius(2), s.Background(barColor))
+							})
+						} else {
+							ui.Text(tr(lang, "Config")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						}
+					})
+				})
+			}
+		})
+	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(4))
+}
+
+func (a *App) imageRuntimePanel(ins image.InspectResponse, lang string) {
+	layout.Panel(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+			typography.Heading(tr(lang, "How it runs"), 5).Style(s.SingleLine(true), s.FontWeight(600))
+			ui.Spacer()
+			typography.Caption(tr(lang, "Image settings")).Style(s.SingleLine(true))
+		})
+		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			if ins.ID != "" {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+					typography.Caption("ID").Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
+					ui.Text(ins.ID).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0)).Tooltip(ins.ID)
+					button.CopyButton(tr(lang, "Copy"), ins.ID, button.CopyButtonOptions{}).Key("img-rt-copy-id").Style(s.Height(20), s.Padding(0, 6), s.FontSize(11))
+				})
+			}
+			if ins.Config != nil {
+				runParts := append([]string(nil), ins.Config.Entrypoint...)
+				runParts = append(runParts, ins.Config.Cmd...)
+				if len(runParts) > 0 {
+					inspectRow(tr(lang, "Run"), strings.Join(runParts, " "), true)
+				}
+				if ins.Config.WorkingDir != "" {
+					inspectRow(tr(lang, "Working dir"), ins.Config.WorkingDir, true)
+				}
+				user := strings.TrimSpace(ins.Config.User)
+				if user == "" {
+					user = "root"
+				}
+				inspectRow(tr(lang, "User"), user, false)
+				if len(ins.Config.Env) > 0 {
+					envs := append([]string(nil), ins.Config.Env...)
+					sort.Strings(envs)
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
+						typography.Caption(tr(lang, "Environment")).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
+						ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
+							for _, kv := range envs {
+								ui.Text(kv).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(kv)
+							}
+						})
+					})
+				}
+			}
+		})
+	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
 }
 
 func (a *App) openImageTagForm(source string) {
@@ -767,8 +1119,9 @@ func (a *App) tagImage() {
 }
 
 func (a *App) imageTagDialog() {
+	lang := a.lang.Peek()
 	f := &a.imgTag
-	overlay.Modal("Tag image", f.Open, overlay.ModalOptions{OnClose: func() {
+	overlay.Modal(tr(lang, "Tag image"), f.Open, overlay.ModalOptions{OnClose: func() {
 		if f.Running.Get() {
 			f.Open.Set(true)
 			return
@@ -777,7 +1130,7 @@ func (a *App) imageTagDialog() {
 	}}, func() {
 		singleLine := s.Of(s.Width(s.Fill), s.Background(s.Palette.Background), s.Padding(8, 12))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(3)).Children(func() {
-			createField("Target repository:tag", func() {
+			createField(tr(lang, "Target repository:tag"), func() {
 				ui.TextInput(f.Target).Placeholder("e.g. myrepo/app:v1").OnSubmit(a.tagImage).Key("img-tag-target").
 					Label("Target tag").AutoFocus().Style(singleLine).Disabled(f.Running)
 			})
@@ -786,8 +1139,8 @@ func (a *App) imageTagDialog() {
 			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-			button.Ghost("Cancel", a.closeImageTagForm).Key("img-tag-cancel").Disabled(f.Running)
-			button.LoadingButton("Tag", f.Running, a.tagImage).Key("img-tag-submit").Disabled(f.Running)
+			button.Ghost(tr(lang, "Cancel"), a.closeImageTagForm).Key("img-tag-cancel").Disabled(f.Running)
+			button.LoadingButton(tr(lang, "Tag"), f.Running, a.tagImage).Key("img-tag-submit").Disabled(f.Running)
 		})
 	})
 }

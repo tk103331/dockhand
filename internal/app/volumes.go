@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -21,15 +22,71 @@ import (
 	"dockhand/internal/docker"
 )
 
-// filteredVolumes returns the volumes matching the filter box.
+const (
+	volFilterAll    = "All"
+	volFilterInUse  = "In Use"
+	volFilterUnused = "Unused"
+
+	volTabInfo  = "Info"
+	volTabFiles = "Files"
+)
+
+var volumeUsageFilterOptions = []string{volFilterAll, volFilterInUse, volFilterUnused}
+
+func volumeInUse(containers []container.Summary, v volume.Volume) bool {
+	if v.UsageData != nil && v.UsageData.RefCount > 0 {
+		return true
+	}
+	return len(volumeUsers(containers, v.Name)) > 0
+}
+
+// mergeVolumeUsage fills missing UsageData from DiskUsage's verbose volume list.
+func mergeVolumeUsage(items, usageItems []volume.Volume) []volume.Volume {
+	if len(items) == 0 || len(usageItems) == 0 {
+		return items
+	}
+	byName := make(map[string]*volume.UsageData, len(usageItems))
+	for _, u := range usageItems {
+		if u.UsageData != nil {
+			byName[u.Name] = u.UsageData
+		}
+	}
+	if len(byName) == 0 {
+		return items
+	}
+	out := append([]volume.Volume(nil), items...)
+	for i := range out {
+		if out[i].UsageData == nil || out[i].UsageData.Size < 0 {
+			if ud, ok := byName[out[i].Name]; ok {
+				out[i].UsageData = ud
+			}
+		}
+	}
+	return out
+}
+
+// filteredVolumes returns the volumes matching the search and usage filters.
 func (a *App) filteredVolumes() []volume.Volume {
 	q := strings.ToLower(strings.TrimSpace(a.volumeFilter.Get()))
-	if q == "" {
-		return a.volumes.Get()
+	st := a.volumeUsageFilter.Get()
+	all := a.volumes.Get()
+	if q == "" && (st == "" || st == volFilterAll) {
+		return all
 	}
-	out := make([]volume.Volume, 0, len(a.volumes.Get()))
-	for _, v := range a.volumes.Get() {
-		if strings.Contains(strings.ToLower(v.Name), q) || strings.Contains(strings.ToLower(v.Driver), q) {
+	ctrs := a.containers.Get()
+	out := make([]volume.Volume, 0, len(all))
+	for _, v := range all {
+		switch st {
+		case volFilterInUse:
+			if !volumeInUse(ctrs, v) {
+				continue
+			}
+		case volFilterUnused:
+			if volumeInUse(ctrs, v) {
+				continue
+			}
+		}
+		if q == "" || strings.Contains(strings.ToLower(v.Name), q) || strings.Contains(strings.ToLower(v.Driver), q) {
 			out = append(out, v)
 		}
 	}
@@ -47,19 +104,23 @@ func volumeSizeLabel(v volume.Volume) string {
 
 // volumesView draws the volume list with filter, create, prune and removal.
 func (a *App) volumesView() {
-	listToolbar("Volumes", a.volumeFilter, a.volumesState, a.RefreshVolumes, func() {
-		button.LoadingButton("Prune", a.pruningVolumes, a.askPruneVolumes).
+	lang := a.lang.Peek()
+	a.listToolbar("Volumes", a.volumeFilter, a.volumesState, a.RefreshVolumes, func() {
+		translatedDropdown("Volume usage", volumeUsageFilterOptions, a.volumeUsageFilter, lang, nil).
+			Key("volumes-usage-filter").
+			Style(s.Width(96), s.MinWidth(84), s.Height(30), s.Padding(2, 6))
+		button.LoadingButton(tr(lang, "Prune"), a.pruningVolumes, a.askPruneVolumes).
 			Key("volumes-prune").
 			Disabled(func() bool { return a.pruningVolumes.Get() || a.volumesState.Get() != LoadLoaded })
-		button.Solid("Create volume", a.openVolumeCreateForm).Key("volumes-create")
+		button.Solid(tr(lang, "Create volume"), a.openVolumeCreateForm).Key("volumes-create")
 	})
 
 	ui.Dynamic(func() {
 		switch a.volumesState.Get() {
 		case LoadIdle:
-			ui.Text("Volumes have not been loaded yet.").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Volumes have not been loaded yet.")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadLoading:
-			ui.Text("Loading volumes…").Style(s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(lang, "Loading volumes…")).Style(s.TextColor(s.Palette.TextMuted))
 		case LoadError:
 			a.errorState("Could not load volumes", a.volumesErr.Get(), a.volumesErrKind.Get() == docker.KindUnavailable, a.retry(pageVolumes))
 		case LoadLoaded:
@@ -70,31 +131,70 @@ func (a *App) volumesView() {
 
 // volumeTable renders the loaded volumes as a table.
 func (a *App) volumeTable() {
+	lang := a.lang.Peek()
+	all := a.volumes.Get()
 	rows := a.sortedVolumes(a.filteredVolumes())
-	label := plural(len(rows), "volume", "volumes")
-	if a.volumeFilter.Get() != "" && len(a.volumes.Get()) > 0 {
-		label = fmt.Sprintf("%d of %s", len(rows), plural(len(a.volumes.Get()), "volume", "volumes"))
+	ctrs := a.containers.Get()
+	filtered := a.volumeFilter.Get() != "" || (a.volumeUsageFilter.Get() != "" && a.volumeUsageFilter.Get() != volFilterAll)
+	label := trPlural(lang, len(rows), "volume", "volumes", "个卷")
+	if filtered && len(all) > 0 {
+		if lang == langZH {
+			label = fmt.Sprintf("%d / %d 个卷", len(rows), len(all))
+		} else {
+			label = fmt.Sprintf("%d of %s", len(rows), plural(len(all), "volume", "volumes"))
+		}
 	}
-	typography.Caption(label).Style(s.NoShrink(true))
+	var totalBytes int64
+	hasSize := false
+	for _, v := range all {
+		if v.UsageData != nil && v.UsageData.Size >= 0 {
+			totalBytes += v.UsageData.Size
+			hasSize = true
+		}
+	}
+	visibleNames := make([]string, len(rows))
+	for i, v := range rows {
+		visibleNames[i] = v.Name
+	}
+	extraMeta := ""
+	if hasSize {
+		extraMeta = trTotalSize(lang, totalBytes)
+	}
+	a.tableControlBar(
+		"vols-select-all",
+		visibleNames,
+		a.selectedVolumes,
+		label,
+		extraMeta,
+		func() int { return len(a.selectedVolumeNames()) },
+		a.bulkVolBusy,
+		"Removing selected volumes…",
+		func() {
+			button.Destructive(tr(lang, "Remove selected"), a.askBulkRemoveVolumes).Key("bulk-vol-remove").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
+			button.Ghost(tr(lang, "Clear"), func() { a.selectedVolumes.Set(map[string]bool{}) }).Key("bulk-vol-clear").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 8), s.FontSize(11.5))
+		},
+	)
 
-	if len(a.volumes.Get()) == 0 {
-		feedback.EmptyState("database", "No volumes", "There are no volumes on this Docker daemon.", "", nil)
+	if len(all) == 0 {
+		feedback.EmptyState("database", tr(lang, "No volumes"), tr(lang, "There are no volumes on this Docker daemon."), "", nil)
 		return
 	}
 
 	if len(rows) == 0 {
-		feedback.EmptyState("search", "No volumes match the filter.", "", "Clear filter", func() { a.volumeFilter.Set("") })
+		feedback.EmptyState("search", tr(lang, "No volumes match the filter."), "", tr(lang, "Clear filter"), func() {
+			a.volumeFilter.Set("")
+			a.volumeUsageFilter.Set(volFilterAll)
+		})
 		return
 	}
 
-	a.bulkVolumesBar()
-
 	cols := []ui.TableColumn{
-		{Title: "Name", ID: "name", MinWidth: 110, Sortable: true},
-		{Title: "Driver", ID: "driver", Width: 88, Sortable: true},
-		{Title: "Size", ID: "size", Width: 90, Align: s.End, Sortable: true},
-		{Title: "Created", ID: "created", Width: 172, Sortable: true},
-		{Title: "Actions", ID: "actions", Width: 88, Fixed: true},
+		{Title: tr(lang, "Name"), ID: "name", MinWidth: 150, Sortable: true},
+		{Title: tr(lang, "Status"), ID: "status", Width: 82},
+		{Title: tr(lang, "Driver"), ID: "driver", Width: 78, Sortable: true},
+		{Title: tr(lang, "Size"), ID: "size", Width: 84, Align: s.End, Sortable: true},
+		{Title: tr(lang, "Created"), ID: "created", Width: 156, Sortable: true},
+		{Title: tr(lang, "Actions"), ID: "actions", Width: 84, Fixed: true},
 	}
 	data.DataTable("Volumes", rows, func(v volume.Volume) string { return v.Name }, cols, func(v volume.Volume, col int) {
 		switch col {
@@ -108,11 +208,13 @@ func (a *App) volumeTable() {
 				ui.Dynamic(func() {
 					sel := a.selectedVolumes.Get()[vol.Name]
 					glyph := "square"
+					col := s.Palette.TextMuted
 					if sel {
 						glyph = "square-check"
+						col = s.Palette.Accent
 					}
 					button.IconButton("Select "+vol.Name, glyph, func() { a.toggleVolumeSelected(vol.Name) }).
-						Key("vol-sel:"+vol.Name).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent))
+						Key("vol-sel:"+vol.Name).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(col))
 				})
 				button.Ghost(vol.Name, func() { a.openVolume(vol) }).
 					Key("vol-open:"+vol.Name).Label("Inspect "+vol.Name).
@@ -120,23 +222,29 @@ func (a *App) volumeTable() {
 					Tooltip(tip)
 			})
 		case 1:
-			ui.Text(v.Driver).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			if volumeInUse(ctrs, v) {
+				display.Badge(tr(lang, "In Use"), display.BadgeOptions{Variant: display.BadgeSuccess}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+			} else {
+				display.Badge(tr(lang, "Unused"), display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+			}
 		case 2:
+			ui.Text(v.Driver).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		case 3:
 			size := volumeSizeLabel(v)
 			el := ui.Text(size).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 			if size == "—" {
 				el.Tooltip("The daemon did not report a size for this volume")
 			}
-		case 3:
-			ui.Text(formatTimeRFC3339(v.CreatedAt)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 4:
+			ui.Text(formatTimeRFC3339(v.CreatedAt)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		case 5:
 			ui.Dynamic(func() {
 				if pending := a.pendingVolumes.Get()[v.Name]; pending != "" {
 					ui.Text(pending+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					return
 				}
 				name := v.Name
-				actionButton(false, actionRemove, "vol-remove:"+name, func() { a.askRemoveVolume(name) })
+				a.actionButton(false, actionRemove, "vol-remove:"+name, func() { a.askRemoveVolume(name) })
 			})
 		}
 	}, data.DataTableOptions[string]{Sort: a.volumeSort}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
@@ -198,26 +306,6 @@ func (a *App) selectedVolumeNames() []string {
 		}
 	}
 	return out
-}
-
-func (a *App) bulkVolumesBar() {
-	ui.Dynamic(func() {
-		names := a.selectedVolumeNames()
-		if len(names) == 0 {
-			return
-		}
-		busy := a.bulkVolBusy.Get()
-		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 10), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Accent.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.3))).Children(func() {
-			display.Badge(fmt.Sprintf("%d selected", len(names)), display.BadgeOptions{Variant: display.BadgeNeutral})
-			ui.Spacer()
-			if busy {
-				typography.Caption("Removing selected volumes…")
-				return
-			}
-			button.Destructive("Remove selected", a.askBulkRemoveVolumes).Key("bulk-vol-remove").Style(s.Height(26), s.Padding(2, 8))
-			button.Ghost("Clear", func() { a.selectedVolumes.Set(map[string]bool{}) }).Key("bulk-vol-clear").Style(s.Height(26), s.Padding(2, 8))
-		})
-	})
 }
 
 func (a *App) askBulkRemoveVolumes() {
@@ -438,8 +526,9 @@ func (a *App) createVolume() {
 }
 
 func (a *App) volumeCreateDialog() {
+	lang := a.lang.Peek()
 	f := &a.volCreate
-	overlay.Modal("Create volume", f.Open, overlay.ModalOptions{OnClose: func() {
+	overlay.Modal(tr(lang, "Create volume"), f.Open, overlay.ModalOptions{OnClose: func() {
 		if f.Running.Get() {
 			f.Open.Set(true)
 			return
@@ -448,11 +537,11 @@ func (a *App) volumeCreateDialog() {
 	}}, func() {
 		singleLine := s.Of(s.Width(s.Fill), s.Background(s.Palette.Background), s.Padding(8, 12))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(3)).Children(func() {
-			createField("Volume name (optional)", func() {
-				ui.TextInput(f.Name).Placeholder("Leave empty for a generated name").OnSubmit(a.createVolume).Key("vol-create-name").
+			createField(tr(lang, "Volume name (optional)"), func() {
+				ui.TextInput(f.Name).Placeholder(tr(lang, "Leave empty for a generated name")).OnSubmit(a.createVolume).Key("vol-create-name").
 					Label("Volume name").AutoFocus().Style(singleLine).Disabled(f.Running)
 			})
-			createField("Driver", func() {
+			createField(tr(lang, "Driver"), func() {
 				ui.TextInput(f.Driver).Placeholder("local").Key("vol-create-driver").
 					Label("Driver").Style(singleLine).Disabled(f.Running)
 			})
@@ -461,8 +550,8 @@ func (a *App) volumeCreateDialog() {
 			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
-			button.Ghost("Cancel", a.closeVolumeCreateForm).Key("vol-create-cancel").Disabled(f.Running)
-			button.LoadingButton("Create", f.Running, a.createVolume).Key("vol-create-submit").Disabled(f.Running)
+			button.Ghost(tr(lang, "Cancel"), a.closeVolumeCreateForm).Key("vol-create-cancel").Disabled(f.Running)
+			button.LoadingButton(tr(lang, "Create"), f.Running, a.createVolume).Key("vol-create-submit").Disabled(f.Running)
 		})
 	})
 }
@@ -470,12 +559,41 @@ func (a *App) volumeCreateDialog() {
 func (a *App) openVolume(v volume.Volume) {
 	a.volDetail.Name.Set(v.Name)
 	a.volDetail.Volume.Set(v)
+	a.volDetail.Tab.Set(volTabInfo)
+	a.prepareVolumeFiles(v)
 	a.page.Set(pageVolumeDetail)
 	a.sidebarSel.Set(string(pageVolumeDetail))
 	a.notice.Set(notice{})
 }
 
+func (a *App) prepareVolumeFiles(v volume.Volume) {
+	cid, root := "", ""
+	for _, ct := range a.containers.Peek() {
+		if ct.State != container.StateRunning {
+			continue
+		}
+		for _, m := range ct.Mounts {
+			if m.Name == v.Name && m.Destination != "" {
+				cid = ct.ID
+				root = m.Destination
+				break
+			}
+		}
+		if cid != "" {
+			break
+		}
+	}
+	localRoot := ""
+	if cid == "" && v.Mountpoint != "" {
+		if fi, err := os.Stat(v.Mountpoint); err == nil && fi.IsDir() {
+			localRoot = v.Mountpoint
+		}
+	}
+	a.volDetail.files.reset(cid, root, localRoot)
+}
+
 func (a *App) backToVolumes() {
+	a.volDetail.files.stop()
 	a.page.Set(pageVolumes)
 	a.sidebarSel.Set(string(pageVolumes))
 	a.notice.Set(notice{})
@@ -496,15 +614,17 @@ func volumeUsers(containers []container.Summary, name string) []container.Summar
 }
 
 func (a *App) volumeDetailView() {
+	lang := a.lang.Peek()
+	d := &a.volDetail
 	ui.Dynamic(func() {
-		v := a.volDetail.Volume.Get()
+		v := d.Volume.Get()
 		users := volumeUsers(a.containers.Get(), v.Name)
 		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-			button.IconLabel("Back", "arrow-left", a.backToVolumes)
+			button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToVolumes)
 			typography.Heading(v.Name, 3).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(v.Name)
 			ui.Spacer()
-			button.CopyButton("Copy name", v.Name, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-			actionButton(false, actionRemove, "vol-detail-remove", func() {
+			button.CopyButton(tr(lang, "Copy name"), v.Name, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+			a.actionButton(false, actionRemove, "vol-detail-remove", func() {
 				name := v.Name
 				a.confirm.Set(&Confirm{
 					Title:       fmt.Sprintf("Remove volume %q?", name),
@@ -519,61 +639,84 @@ func (a *App) volumeDetailView() {
 			})
 		})
 
-		layout.Panel(func() {
-			sectionHeading("Volume details", "database")
-			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					inspectRow("Name", v.Name, true)
-					inspectRow("Driver", v.Driver, false)
-					if v.Scope != "" {
-						inspectRow("Scope", v.Scope, false)
-					}
-					inspectRow("Size", volumeSizeLabel(v), false)
-					if v.Mountpoint != "" {
-						inspectRow("Mountpoint", v.Mountpoint, true)
-					}
-					inspectRow("Created", formatTimeRFC3339(v.CreatedAt), false)
-
-					ui.Box().Style(s.Height(6))
-					sectionHeading("Used by", "box")
-					if len(users) == 0 {
-						typography.Caption("No loaded containers mount this volume.")
-					} else {
-						for _, ct := range users {
-							c := ct
-							name := displayContainerName(c)
-							dest := ""
-							for _, m := range c.Mounts {
-								if m.Name == v.Name {
-									dest = m.Destination
-									break
-								}
-							}
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-								button.Ghost(name, func() { a.openContainer(c.ID, name) }).
-									Style(s.Height(22), s.Padding(1, 4), s.FontWeight(600), s.TextColor(s.Palette.Accent))
-								if dest != "" {
-									ui.Text(dest).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-								}
-								a.stateText(c.State)
+		translatedTabs("Volume sections", []string{volTabInfo, volTabFiles}, d.Tab, lang).Style(s.NoShrink(true))
+		ui.Watch(d.Tab.Get, func(tab, prev string) {
+			if tab == volTabFiles && d.files.State.Peek() == LoadIdle {
+				a.loadResourceFiles(&d.files, "/")
+			}
+		})
+		ui.DynamicOn(d.Tab.Get, func(tab string) {
+			if tab == volTabFiles {
+				a.resourceFilesView(
+					"vol-files",
+					&d.files,
+					tr(lang, "Cannot browse volume files"),
+					tr(lang, "Start a container mounting this volume to inspect and download its files."),
+					"",
+					nil,
+				)
+				return
+			}
+			layout.Panel(func() {
+				a.sectionHeading("Volume details", "database")
+				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+						inspectRow(tr(lang, "Name"), v.Name, true)
+						inspectRow(tr(lang, "Driver"), v.Driver, false)
+						if v.Scope != "" {
+							inspectRow(tr(lang, "Scope"), v.Scope, false)
+						}
+						inspectRow(tr(lang, "Size"), volumeSizeLabel(v), false)
+						if v.Mountpoint != "" {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+								typography.Caption(tr(lang, "Mountpoint")).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
+								ui.Text(v.Mountpoint).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0)).Tooltip(v.Mountpoint)
+								button.CopyButton(tr(lang, "Copy path"), v.Mountpoint, button.CopyButtonOptions{}).Key("vol-copy-mp").Style(s.Height(20), s.Padding(0, 6), s.FontSize(11))
 							})
 						}
-					}
+						inspectRow(tr(lang, "Created"), formatTimeRFC3339(v.CreatedAt), false)
 
-					if len(v.Labels) > 0 {
 						ui.Box().Style(s.Height(6))
-						sectionHeading("Labels", "tag")
-						keys := make([]string, 0, len(v.Labels))
-						for k := range v.Labels {
-							keys = append(keys, k)
+						a.sectionHeading("Used by", "box")
+						if len(users) == 0 {
+							typography.Caption(tr(lang, "No loaded containers mount this volume."))
+						} else {
+							for _, ct := range users {
+								c := ct
+								name := displayContainerName(c)
+								dest := ""
+								for _, m := range c.Mounts {
+									if m.Name == v.Name {
+										dest = m.Destination
+										break
+									}
+								}
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+									button.Ghost(name, func() { a.openContainer(c.ID, name) }).
+										Style(s.Height(22), s.Padding(1, 4), s.FontWeight(600), s.TextColor(s.Palette.Accent))
+									if dest != "" {
+										ui.Text(dest).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+									}
+									a.stateText(c.State)
+								})
+							}
 						}
-						sort.Strings(keys)
-						for _, k := range keys {
-							inspectRow(k, v.Labels[k], true)
+
+						if len(v.Labels) > 0 {
+							ui.Box().Style(s.Height(6))
+							a.sectionHeading("Labels", "tag")
+							keys := make([]string, 0, len(v.Labels))
+							for k := range v.Labels {
+								keys = append(keys, k)
+							}
+							sort.Strings(keys)
+							for _, k := range keys {
+								inspectRow(k, v.Labels[k], true)
+							}
 						}
-					}
+					})
 				})
-			})
-		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
+			}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
+		})
 	})
 }
