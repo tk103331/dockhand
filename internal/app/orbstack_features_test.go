@@ -760,7 +760,7 @@ func TestFullBilingualSwitchingAcrossViewsAndModals(t *testing.T) {
 	tt.Frame()
 
 	// Sidebar + Containers page in Chinese.
-	for _, want := range []string{"容器", "镜像", "构建缓存", "网络", "存储与系统", "运行容器", "全选", "自动刷新"} {
+	for _, want := range []string{"容器", "Compose", "镜像", "存储卷", "构建缓存", "网络", "系统", "运行容器", "全选", "自动刷新"} {
 		if !tt.HasText(want) {
 			t.Errorf("ZH containers view missing %q; texts: %v", want, tt.Texts())
 		}
@@ -778,7 +778,7 @@ func TestFullBilingualSwitchingAcrossViewsAndModals(t *testing.T) {
 	// Volumes page in Chinese.
 	a.navigate(pageVolumes)
 	tt.Frame()
-	for _, want := range []string{"创建卷", "驱动", "大小"} {
+	for _, want := range []string{"创建存储卷", "驱动", "大小"} {
 		if !tt.HasText(want) {
 			t.Errorf("ZH volumes view missing %q; texts: %v", want, tt.Texts())
 		}

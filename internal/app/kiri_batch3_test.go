@@ -174,7 +174,7 @@ func TestSettingsPersistenceAndLanguageToggle(t *testing.T) {
 	tt.Frame()
 
 	// Default English.
-	if !tt.HasText("Containers") || !tt.HasText("Storage") {
+	if !tt.HasText("Containers") || !tt.HasText("System") {
 		t.Fatalf("expected English sidebar: %v", tt.Texts())
 	}
 
@@ -185,7 +185,7 @@ func TestSettingsPersistenceAndLanguageToggle(t *testing.T) {
 	a.autoRefresh.Set(false)
 	a.persistSettings()
 	tt.Frame()
-	if !tt.HasText("容器") || !tt.HasText("存储与系统") {
+	if !tt.HasText("容器") || !tt.HasText("Compose") || !tt.HasText("存储卷") || !tt.HasText("系统") {
 		t.Fatalf("expected Chinese sidebar after toggleLang: %v", tt.Texts())
 	}
 

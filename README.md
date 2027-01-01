@@ -121,8 +121,9 @@ Live stats and a real interactive terminal, on the container detail page:
   endpoints from the status bar without restarting; native menu bar tray with
   quick Start/Stop controls.
 - **Appearance, language, shortcuts & settings** — Light / Dark / System theme
-  toggle, English / 简体中文 language switcher, `Cmd/Ctrl+R` refresh and `Esc`
-  back shortcuts, and persistent settings (`settings.json`).
+  toggle, English / 简体中文 language switcher and persistent settings
+  (`settings.json`). Use `Cmd/Ctrl+F` to focus the current list, log or file
+  filter and select its text, `Cmd/Ctrl+R` to refresh and `Esc` to go back.
 - **Auto-refresh & in-app updates** — 5-second auto-refresh toggle (pausing
   while dialogs are open) and signed in-app updates via "Check for Updates…".
 

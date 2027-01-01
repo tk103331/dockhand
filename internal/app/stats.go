@@ -72,6 +72,11 @@ func (a *App) startStatsPoll() {
 		d.stats.Err.Set("Docker is not configured: no engine is available.")
 		return
 	}
+	if ins := d.Inspect.Get(); ins.State != nil && !ins.State.Running {
+		d.stats.State.Set(LoadError)
+		d.stats.Err.Set("Start the container to monitor its resource usage.")
+		return
+	}
 	id := d.ID.Get()
 	interval := a.statsInterval
 	if interval <= 0 {
@@ -143,12 +148,36 @@ func computeIORates(prev, cur docker.StatsSample, dt time.Duration) (netBps, dis
 	return netBps, diskBps
 }
 
+// cpuPercentFromDelta computes CPU percentage from two consecutive samples'
+// cumulative CPU counters when the daemon omitted or repeated precpu_stats.
+func cpuPercentFromDelta(prev, cur docker.StatsSample) float64 {
+	if cur.CPUTotalUsage <= prev.CPUTotalUsage || cur.CPUSystemUsage <= prev.CPUSystemUsage {
+		return 0
+	}
+	cpus := float64(cur.OnlineCPUs)
+	if cpus == 0 {
+		cpus = float64(prev.OnlineCPUs)
+	}
+	if cpus == 0 {
+		cpus = 1
+	}
+	cpuDelta := float64(cur.CPUTotalUsage - prev.CPUTotalUsage)
+	sysDelta := float64(cur.CPUSystemUsage - prev.CPUSystemUsage)
+	return (cpuDelta / sysDelta) * cpus * 100.0
+}
+
 // tickStats starts one Stats sample request off the UI thread unless one is
 // already in flight. The result is applied through post only if it is still
 // the newest request for the container open in the detail view.
 func (a *App) tickStats() {
 	d := &a.detail
 	if d.Tab.Get() != tabStats || d.ID.Get() == "" || a.engine == nil || d.stats.InFlight {
+		return
+	}
+	if ins := d.Inspect.Get(); ins.State != nil && !ins.State.Running {
+		a.stopStatsPoll()
+		d.stats.State.Set(LoadError)
+		d.stats.Err.Set("Start the container to monitor its resource usage.")
 		return
 	}
 	d.stats.Seq++
@@ -187,6 +216,9 @@ func (a *App) tickStats() {
 			var netRate, diskRate float64
 			if dd.stats.hasPrev {
 				netRate, diskRate = computeIORates(dd.stats.prev, sample, now.Sub(dd.stats.prevAt))
+				if sample.CPUPercent == 0 {
+					sample.CPUPercent = cpuPercentFromDelta(dd.stats.prev, sample)
+				}
 			}
 			dd.stats.prev = sample
 			dd.stats.prevAt = now
@@ -239,7 +271,7 @@ func (a *App) statsSection() {
 				return
 			case LoadError:
 				if st.Err.Get() != "" {
-					ui.Text(st.Err.Get()).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
+					ui.Text(tr(lang, st.Err.Get())).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
 				}
 				if len(st.Points.Get()) == 0 {
 					return
@@ -285,10 +317,14 @@ func (a *App) statsSection() {
 			if memCeiling <= 0 {
 				memCeiling = seriesAxisMax(memPts, 64*1024*1024)
 			}
+			memoryLabel := formatBytes(int64(sm.MemoryUsage))
+			if sm.MemoryLimit > 0 {
+				memoryLabel += " / " + formatBytes(int64(sm.MemoryLimit))
+			}
 			memCard := func() {
 				statsChartCard(
 					tr(lang, "Memory"),
-					formatBytes(int64(sm.MemoryUsage))+" / "+formatBytes(int64(sm.MemoryLimit)),
+					memoryLabel,
 					tr(lang, "Memory history"),
 					"Memory samples",
 					memPts,

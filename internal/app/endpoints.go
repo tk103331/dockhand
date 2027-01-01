@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"strings"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
@@ -10,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/moby/moby/api/types/system"
 
 	"dockhand/internal/docker"
 )
@@ -85,6 +88,9 @@ func (a *App) switchHost(newHost string) {
 	} else {
 		eng = docker.New(docker.Options{Host: h})
 	}
+	a.cancelDaemon()
+	a.daemonCtx, a.cancelDaemon = context.WithCancel(context.Background())
+	a.resetDaemonActions()
 	old := a.engine
 	a.engine = eng
 	if old != nil {
@@ -101,11 +107,23 @@ func (a *App) switchHost(newHost string) {
 
 	// Cancel streams and clear stale data from the previous daemon.
 	a.stopDetailActivity()
+	a.stopComposeDetailActivity()
 	a.closeComposeLogs()
 	a.imgDetail.files.stop()
 	a.volDetail.files.stop()
 	a.stopEvents()
 	a.stopPull()
+	a.containersSeq++
+	a.imagesSeq++
+	a.volumesSeq++
+	a.networksSeq++
+	a.buildsSeq++
+	a.storageSeq++
+	a.imgDetail.Seq++
+	a.netDetail.Seq++
+	a.containersBusy, a.imagesBusy, a.volumesBusy, a.networksBusy, a.buildsBusy = false, false, false, false, false
+	a.diskUsage.Set(docker.DiskUsageSummary{})
+	a.systemInfo.Set(system.Info{})
 	a.daemonState.Set(DaemonConnecting)
 	a.daemonVersion.Set("")
 	a.daemonAPI.Set("")
@@ -113,6 +131,17 @@ func (a *App) switchHost(newHost string) {
 	a.containers.Set(nil)
 	a.containersState.Set(LoadIdle)
 	a.selectedContainers.Set(map[string]bool{})
+	a.selectedImages.Set(map[string]bool{})
+	a.selectedVolumes.Set(map[string]bool{})
+	a.selectedNetworks.Set(map[string]bool{})
+	for _, scroll := range a.listScroll {
+		scroll.ScrollTo(0, 0)
+	}
+	a.activeContainerRow.Set("")
+	a.activeImageRow.Set("")
+	a.activeVolumeRow.Set("")
+	a.activeNetworkRow.Set("")
+	a.activeEventRow.Set(0)
 	a.images.Set(nil)
 	a.imagesState.Set(LoadIdle)
 	a.volumes.Set(nil)
@@ -123,6 +152,7 @@ func (a *App) switchHost(newHost string) {
 	a.networks.Set(nil)
 	a.networksState.Set(LoadIdle)
 	a.events.Set(nil)
+	a.eventFilter.Set("")
 	a.eventsState.Set(LoadIdle)
 	a.storageState.Set(LoadIdle)
 
@@ -131,6 +161,9 @@ func (a *App) switchHost(newHost string) {
 	case pageDetail:
 		a.page.Set(pageContainers)
 		a.sidebarSel.Set(string(pageContainers))
+	case pageComposeDetail:
+		a.page.Set(pageCompose)
+		a.sidebarSel.Set(string(pageCompose))
 	case pageImageDetail:
 		a.page.Set(pageImages)
 		a.sidebarSel.Set(string(pageImages))
@@ -142,10 +175,11 @@ func (a *App) switchHost(newHost string) {
 		a.sidebarSel.Set(string(pageNetworks))
 	}
 
-	a.notice.Set(notice{text: "Switched Docker daemon to " + resolved + "."})
+	a.notice.Set(notice{text: fmt.Sprintf(a.tr("Switched Docker daemon to %s."), resolved)})
 	a.persistSettings()
 	a.RefreshStatus()
 	a.refreshPage(a.page.Get())
+	a.refreshSidebarCounts(true)
 	a.updateTrayMenu()
 }
 
@@ -170,7 +204,7 @@ func (a *App) endpointDialog() {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(6, 8), s.Radius(6), s.Background(s.Palette.Background)).Children(func() {
 								ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
 									ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-										ui.Text(ep.Name).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
+										ui.Text(ep.Name).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0)).Tooltip(ep.Name)
 										if active {
 											display.Badge(tr(lang, "Active"), display.BadgeOptions{Variant: display.BadgeSuccess})
 										}
@@ -194,7 +228,7 @@ func (a *App) endpointDialog() {
 			})
 		})
 		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
-			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
+			ui.Text(func() string { return tr(lang, f.Err.Get()) }).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
 			button.Ghost(tr(lang, "Cancel"), a.closeEndpointSwitcher).Key("ep-cancel")

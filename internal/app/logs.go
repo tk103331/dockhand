@@ -223,7 +223,7 @@ func (a *App) loadLogs() {
 				}
 				if err != nil && !errors.Is(err, io.EOF) && !wasCanceled {
 					a.detail.LogsState.Set(LoadError)
-					a.detail.LogsErr.Set("The log stream failed: " + err.Error())
+					a.detail.LogsErr.Set(a.trf("The log stream failed: %s", err.Error()))
 				}
 			})
 		}

@@ -122,9 +122,9 @@ func (a *App) pullImage() {
 				target = ref
 			}
 			if res.Digest != "" {
-				a.notice.Set(notice{text: fmt.Sprintf("Pulled %s (%s).", target, res.Digest)})
+				a.notice.Set(notice{text: a.trf("Pulled %s (%s).", target, res.Digest)})
 			} else {
-				a.notice.Set(notice{text: "Pulled " + target + "."})
+				a.notice.Set(notice{text: a.trf("Pulled %s.", target)})
 			}
 			a.RefreshImages()
 		})
@@ -222,7 +222,7 @@ func (a *App) pullDialog() {
 	ui.Dialog(a.pullDlgOpen, func(panel ui.Element) {
 		panel.Label(tr(lang, "Pull / Search image")).Style(style.Width(640), style.MaxWidth(720), style.Padding(16, 18), style.Gap(10))
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
-			typography.Heading(tr(lang, "Pull / Search image"), 4).Style(style.SingleLine(true))
+			pageHeading(tr(lang, "Pull / Search image"), "layers")
 			ui.Spacer()
 			typography.Caption("ESC").Style(style.Font("monospace"), style.FontSize(10.5))
 			button.IconButton(tr(lang, "Close"), "x", a.closePullDialog).Key("pull-dlg-close").
@@ -267,7 +267,7 @@ func (a *App) pullDialog() {
 					}
 				})
 				ui.Show(func() bool { return a.pullErr.Get() != "" }, func() {
-					ui.Text(a.pullErr).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
+					ui.Text(func() string { return tr(lang, a.pullErr.Get()) }).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
 				})
 			}).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(8, 12), style.Gap(4))
 		})
@@ -336,7 +336,7 @@ func (a *App) hubSearchPanel() {
 					ui.Text(tr(lang, "Searching Docker Hub…")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
 					return
 				case LoadError:
-					ui.Text(hs.Err.Get()).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
+					ui.Text(tr(lang, hs.Err.Get())).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
 					return
 				}
 				results := hs.Results.Get()

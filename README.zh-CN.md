@@ -101,7 +101,8 @@ Electron，也不依赖 `docker` 命令行。
 - **多端点热切换 & 系统托盘** — 状态栏支持热切换 `DOCKER_HOST`、Docker CLI contexts、
   OrbStack、Kiri、Colima、Docker Desktop 或自定义端点；菜单栏托盘支持快捷启停容器。
 - **主题、语言、快捷键与持久化** — 支持跟随系统/浅色/深色主题切换、中英文界面切换、
-  `Cmd/Ctrl+R` 刷新、`Esc` 返回，以及本地配置文件自动保存偏好。
+  `Cmd/Ctrl+F` 聚焦当前列表、日志或文件的筛选框并选中已有内容，
+  `Cmd/Ctrl+R` 刷新、`Esc` 返回。偏好设置自动保存到本地配置文件。
 
 ## 安装
 

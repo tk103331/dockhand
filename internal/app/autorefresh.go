@@ -35,6 +35,7 @@ func (a *App) startAutoRefresh() {
 						return
 					}
 					a.autoRefreshTick()
+					a.sidebarRefreshTick()
 				})
 			}
 		}
@@ -53,16 +54,45 @@ func (a *App) stopAutoRefresh() {
 // closed, auto-refresh is paused, or a dialog is open. It runs on the UI
 // thread and uses the quiet refresh so a loaded table stays on screen.
 func (a *App) autoRefreshTick() {
-	if a.closed || !a.autoRefresh.Get() || a.engine == nil {
-		return
-	}
-	if a.confirm.Get() != nil || a.create.Open.Get() || a.rename.Open.Get() || a.volCreate.Open.Get() || a.netCreate.Open.Get() || a.commit.Open.Get() || a.update.Open.Get() || a.imgTag.Open.Get() || a.endpointDlg.Open.Get() {
+	if a.closed || !a.autoRefresh.Get() || a.engine == nil || a.hasOpenDialog() {
 		return
 	}
 	switch a.page.Get() {
-	case pageContainers, pageCompose:
+	case pageContainers, pageCompose, pageComposeDetail:
 		a.refreshContainers(true)
 	case pageImages:
 		a.refreshImages(true)
+	case pageVolumes:
+		a.refreshVolumes(true)
+	case pageNetworks:
+		a.refreshNetworks(true)
+	case pageBuilds:
+		a.refreshBuilds(true)
+	}
+}
+
+// sidebarRefreshTick quietly refreshes the sidebar badge counts of non-active
+// resource lists so menu counters stay up to date automatically.
+func (a *App) sidebarRefreshTick() {
+	if a.closed || !a.autoRefresh.Get() || a.engine == nil || a.hasOpenDialog() {
+		return
+	}
+	a.refreshTicks++
+	includeBuilds := a.refreshTicks%3 == 1
+	a.refreshSidebarCounts(includeBuilds)
+}
+
+// refreshSidebarCounts quietly refreshes every resource list that drives a
+// sidebar count badge (skipping any list already busy).
+func (a *App) refreshSidebarCounts(includeBuilds bool) {
+	if a.closed || a.engine == nil {
+		return
+	}
+	a.refreshContainers(true)
+	a.refreshImages(true)
+	a.refreshVolumes(true)
+	a.refreshNetworks(true)
+	if includeBuilds {
+		a.refreshBuilds(true)
 	}
 }

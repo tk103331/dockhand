@@ -4,16 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
-	"github.com/ELY-Open-Source/CrychicUI/data"
 	"github.com/ELY-Open-Source/CrychicUI/display"
-	"github.com/ELY-Open-Source/CrychicUI/input"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo"
@@ -58,8 +55,9 @@ func (a *App) openContainer(id, name string) {
 // openContainerTab opens a container's detail page directly on the given tab
 // (e.g. tabLogs or tabShell for quick jump actions).
 func (a *App) openContainerTab(id, name, tab string) {
-	a.stopDetailActivity()
+	a.leavePage()
 	a.detail = newDetailState()
+	a.detailRevision.Set(a.detailRevision.Peek() + 1)
 	a.detail.ID.Set(id)
 	a.detail.Name.Set(name)
 	if tab != "" {
@@ -204,7 +202,7 @@ func (a *App) detailView() {
 	d := &a.detail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
 		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToContainers)
-		typography.Heading(d.Name, 3).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.Name)
+		detailHeading(d.Name, "box")
 		ui.Dynamic(func() {
 			if d.InspectState.Get() == LoadLoaded {
 				ins := d.Inspect.Get()
@@ -216,13 +214,12 @@ func (a *App) detailView() {
 				}
 				if ins.Config != nil {
 					if proj := strings.TrimSpace(ins.Config.Labels[labelComposeProject]); proj != "" {
-						display.Badge("Compose: "+proj, display.BadgeOptions{Variant: display.BadgeNeutral})
+						a.projectLink("detail-open-compose:"+proj, proj)
 					}
 				}
 			}
 		})
-		ui.Spacer()
-		button.RefreshButton(tr(lang, "Refresh"), func() bool { return d.InspectState.Get() == LoadLoading }, a.refreshDetail)
+		refreshButton(lang, func() bool { return d.InspectState.Get() == LoadLoading }, a.refreshDetail)
 	})
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 		typography.Caption(func() string { return tr(lang, "Container") + " " + shortID(d.ID.Get()) }).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.ID)
@@ -268,7 +265,7 @@ func (a *App) detailActions() {
 	d := &a.detail
 	ui.Dynamic(func() {
 		if pending := a.pending.Get()[d.ID.Get()]; pending != "" {
-			ui.Text(pending+"…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			ui.Text(tr(a.lang.Peek(), pending)+"…").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
 		}
 		st := d.Inspect.Get().State
@@ -277,36 +274,36 @@ func (a *App) detailActions() {
 		ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 			switch {
 			case paused:
-				a.actionButton(false, actionUnpause, "detail-unpause", func() { a.containerAction(d.ID.Get(), actionUnpause) })
-				a.actionButton(false, actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
+				a.actionButton(actionUnpause, "detail-unpause", func() { a.containerAction(d.ID.Get(), actionUnpause) })
+				a.actionButton(actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
 			case running:
-				a.actionButton(false, actionPause, "detail-pause", func() { a.containerAction(d.ID.Get(), actionPause) })
-				a.actionButton(false, actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
-				a.actionButton(false, actionRestart, "detail-restart", func() { a.containerAction(d.ID.Get(), actionRestart) })
+				a.actionButton(actionPause, "detail-pause", func() { a.containerAction(d.ID.Get(), actionPause) })
+				a.actionButton(actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
+				a.actionButton(actionRestart, "detail-restart", func() { a.containerAction(d.ID.Get(), actionRestart) })
 			default:
-				a.actionButton(false, actionStart, "detail-start", func() { a.containerAction(d.ID.Get(), actionStart) })
+				a.actionButton(actionStart, "detail-start", func() { a.containerAction(d.ID.Get(), actionStart) })
 			}
-			button.IconLabel(tr(lang, "Clone"), "copy", func() {
+			secondaryAction(tr(lang, "Clone"), "copy", "detail-clone", func() {
 				a.openCloneContainer(d.Inspect.Get())
-			}).Key("detail-clone").Style(s.Height(25), s.Gap(3), s.Padding(1, 4), s.FontSize(11.5), s.BorderWidth(0), s.Background(s.Transparent))
-			button.IconLabel(tr(lang, "Rename"), "pencil", func() {
+			})
+			secondaryAction(tr(lang, "Rename"), "pencil", "detail-rename", func() {
 				a.openRenameForm(d.ID.Get(), d.Name.Get())
-			}).Key("detail-rename").Style(s.Height(25), s.Gap(3), s.Padding(1, 4), s.FontSize(11.5), s.BorderWidth(0), s.Background(s.Transparent))
-			button.IconLabel(tr(lang, "Commit"), "git-commit-horizontal", func() {
+			})
+			secondaryAction(tr(lang, "Commit"), "git-commit-horizontal", "detail-commit", func() {
 				a.openCommitForm(d.ID.Get(), d.Name.Get()+":snapshot")
-			}).Key("detail-commit").Style(s.Height(25), s.Gap(3), s.Padding(1, 4), s.FontSize(11.5), s.BorderWidth(0), s.Background(s.Transparent))
-			button.IconLabel(tr(lang, "Limits"), "sliders-horizontal", func() {
+			})
+			secondaryAction(tr(lang, "Limits"), "sliders-horizontal", "detail-limits", func() {
 				a.openUpdateForm(d.Inspect.Get())
-			}).Key("detail-limits").Style(s.Height(25), s.Gap(3), s.Padding(1, 4), s.FontSize(11.5), s.BorderWidth(0), s.Background(s.Transparent))
-			a.actionButton(false, actionRemove, "detail-remove", func() {
+			})
+			a.actionButton(actionRemove, "detail-remove", func() {
 				a.askRemoveContainer(d.ID.Get(), d.Name.Get())
 			})
 		})
 	})
 }
 
-// inspectSection shows the inspect summary: ID, image, created, state,
-// ports, environment count and mounts.
+// inspectSection shows the container overview organized into focused cards:
+// summary & runtime, ports & networks, mounts, environment variables, and labels.
 func (a *App) inspectSection() {
 	lang := a.lang.Peek()
 	d := &a.detail
@@ -320,38 +317,45 @@ func (a *App) inspectSection() {
 		}
 		ins := d.Inspect.Get()
 		showRaw := d.ShowRawJSON.Get()
-		layout.Panel(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-				a.sectionHeading("Inspect", "clipboard-list")
-				ui.Spacer()
-				rawLabel := tr(lang, "Raw JSON")
-				if showRaw {
-					rawLabel = tr(lang, "Summary")
-				}
-				button.CopyButton(tr(lang, "Copy docker run"), buildDockerRunCommand(ins), button.CopyButtonOptions{}).Key("detail-copy-run").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-				button.CopyButton(tr(lang, "Copy exec"), buildDockerExecCommand(d.Name.Peek(), d.shell.shellCmd.Peek()), button.CopyButtonOptions{}).Key("detail-copy-exec").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-				button.IconLabel(rawLabel, "code", func() {
-					d.ShowRawJSON.Set(!d.ShowRawJSON.Get())
-				}).Key("detail-raw-json").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-				button.CopyButton(tr(lang, "Copy ID"), insID(ins, d.ID.Peek()), button.CopyButtonOptions{}).Key("detail-copy-id").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-			})
+
+		// Header toolbar above the scrollable overview cards.
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			a.sectionHeading("Inspect", "clipboard-list")
+			ui.Spacer()
+			rawLabel := tr(lang, "Raw JSON")
 			if showRaw {
-				rawBytes, _ := json.MarshalIndent(ins, "", "  ")
-				rawStr := string(rawBytes)
+				rawLabel = tr(lang, "Summary")
+			}
+			button.CopyButton(tr(lang, "Copy docker run"), buildDockerRunCommand(ins), button.CopyButtonOptions{}).Key("detail-copy-run").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
+			button.CopyButton(tr(lang, "Copy exec"), buildDockerExecCommand(d.Name.Peek(), d.shell.shellCmd.Peek()), button.CopyButtonOptions{}).Key("detail-copy-exec").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
+			button.IconLabel(rawLabel, "code", func() {
+				d.ShowRawJSON.Set(!d.ShowRawJSON.Get())
+			}).Key("detail-raw-json").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
+			button.CopyButton(tr(lang, "Copy ID"), insID(ins, d.ID.Peek()), button.CopyButtonOptions{}).Key("detail-copy-id").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
+		})
+
+		if showRaw {
+			rawBytes, _ := json.MarshalIndent(ins, "", "  ")
+			rawStr := string(rawBytes)
+			layout.Panel(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.NoShrink(true)).Children(func() {
 					button.CopyButton(tr(lang, "Copy JSON"), rawStr, button.CopyButtonOptions{}).Key("detail-copy-json").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
 				})
 				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+					ui.Column().Selectable().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
 						for _, ln := range strings.Split(rawStr, "\n") {
 							ui.Text(ln).Style(s.Font("monospace"), s.FontSize(11.5))
 						}
 					})
 				})
-				return
-			}
-			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
+			return
+		}
+
+		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				// Card 1: Basic identity, status, endpoints & runtime config.
+				layout.Panel(func() {
 					inspectRow("ID", insID(ins, d.ID.Peek()), true)
 					imgName := ins.Image
 					if ins.Config != nil && ins.Config.Image != "" {
@@ -361,7 +365,7 @@ func (a *App) inspectSection() {
 						a.openImageByRef(imgName, ins.Image)
 					})
 					inspectRow(tr(lang, "Created"), formatTimeRFC3339(ins.Created), false)
-					inspectRow(tr(lang, "State"), inspectStateLabel(ins.State), false)
+					inspectRow(tr(lang, "State"), localizedInspectState(lang, ins.State), false)
 					if ins.State != nil {
 						if !ins.State.Running && (ins.State.ExitCode != 0 || ins.State.OOMKilled) {
 							exitInfo := fmt.Sprintf("%d", ins.State.ExitCode)
@@ -402,200 +406,282 @@ func (a *App) inspectSection() {
 							}
 							ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 								if lbl != "" {
-									typography.Caption(lbl).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
+									typography.Caption(lbl).Style(s.Width(96), s.NoShrink(true), s.SingleLine(true))
 								} else {
-									ui.Box().Style(s.Width(92), s.NoShrink(true))
+									ui.Box().Style(s.Width(96), s.NoShrink(true))
 								}
-								button.Ghost(domain, func() {
+								inlineLink("orb-domain:"+domain, domain, "Open "+target, func() {
 									if err := a.openExternal(target); err != nil {
-										a.notice.Set(notice{text: "Could not open " + target + ": " + err.Error(), err: true})
+										a.notice.Set(notice{text: a.trf("Could not open %s: %s", target, err.Error()), err: true})
 									}
-								}).Key("orb-domain:"+domain).
-									Style(s.Height(22), s.Padding(1, 2), s.FontSize(12.5), s.FontWeight(550), s.TextColor(s.Palette.Accent)).
-									Tooltip("Open " + target)
+								})
 								button.CopyButton(tr(lang, "Copy"), domain, button.CopyButtonOptions{}).Key("orb-domain-copy:"+domain).Style(s.Height(20), s.Padding(0, 6), s.FontSize(11))
 							})
 						}
 					}
 					if ip := primaryContainerIP(ins.NetworkSettings); ip != "" {
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-							typography.Caption("IP").Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
-							ui.Text(ip).Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true)).Tooltip(ip)
+							typography.Caption("IP").Style(s.Width(96), s.NoShrink(true), s.SingleLine(true))
+							ui.Text(ip).Selectable().Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true)).Tooltip(ip)
 							button.CopyButton(tr(lang, "Copy"), ip, button.CopyButtonOptions{}).Key("detail-copy-ip").Style(s.Height(20), s.Padding(0, 6), s.FontSize(11))
 						})
 					}
 
-					if ins.Config != nil && len(ins.Config.Entrypoint) > 0 {
-						inspectRow(tr(lang, "Entrypoint"), strings.Join(ins.Config.Entrypoint, " "), true)
-					}
-					if ins.Config != nil && len(ins.Config.Cmd) > 0 {
-						inspectRow(tr(lang, "Command"), strings.Join(ins.Config.Cmd, " "), true)
-					}
-					if ins.Config != nil && ins.Config.WorkingDir != "" {
-						inspectRow(tr(lang, "Working dir"), ins.Config.WorkingDir, true)
-					}
-					if ins.HostConfig != nil && ins.HostConfig.RestartPolicy.Name != "" {
-						rp := string(ins.HostConfig.RestartPolicy.Name)
-						if ins.HostConfig.RestartPolicy.MaximumRetryCount > 0 {
-							rp = fmt.Sprintf("%s:%d", rp, ins.HostConfig.RestartPolicy.MaximumRetryCount)
+					hasRuntime := (ins.Config != nil && (len(ins.Config.Entrypoint) > 0 || len(ins.Config.Cmd) > 0 || ins.Config.WorkingDir != "")) ||
+						(ins.HostConfig != nil && ins.HostConfig.RestartPolicy.Name != "")
+					if hasRuntime {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(3, 0), s.Background(s.Palette.Border.Alpha(0.6)))
+						if ins.Config != nil && len(ins.Config.Entrypoint) > 0 {
+							inspectRow(tr(lang, "Entrypoint"), strings.Join(ins.Config.Entrypoint, " "), true)
 						}
-						inspectRow(tr(lang, "Restart"), rp, false)
+						if ins.Config != nil && len(ins.Config.Cmd) > 0 {
+							inspectRow(tr(lang, "Command"), strings.Join(ins.Config.Cmd, " "), true)
+						}
+						if ins.Config != nil && ins.Config.WorkingDir != "" {
+							inspectRow(tr(lang, "Working dir"), ins.Config.WorkingDir, true)
+						}
+						if ins.HostConfig != nil && ins.HostConfig.RestartPolicy.Name != "" {
+							rp := string(ins.HostConfig.RestartPolicy.Name)
+							if ins.HostConfig.RestartPolicy.MaximumRetryCount > 0 {
+								rp = fmt.Sprintf("%s:%d", rp, ins.HostConfig.RestartPolicy.MaximumRetryCount)
+							}
+							inspectRow(tr(lang, "Restart policy"), rp, false)
+						}
 					}
-					inspectRow(tr(lang, "Ports"), formatInspectPorts(ins.NetworkSettings), false)
-					if forwards := containerPortForwards(ins.NetworkSettings); len(forwards) > 0 {
-						ui.Box().Style(s.Height(4))
-						a.sectionHeading("Port Forwards", "arrow-up-right")
-						ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(6, 8), s.Radius(6), s.Background(s.Palette.Background)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(2, 4)).Children(func() {
-								typography.Caption(tr(lang, "Host Port")).Style(s.Width(140), s.NoShrink(true), s.FontWeight(600))
-								typography.Caption(tr(lang, "Container Port")).Style(s.Width(120), s.NoShrink(true), s.FontWeight(600))
-								typography.Caption(tr(lang, "Protocol")).Style(s.Grow(1), s.Basis(0), s.FontWeight(600))
-							})
-							for _, pf := range forwards {
-								row := pf
-								hostDisplay := row.HostPort
-								if row.HostIP != "" {
-									hostDisplay = row.HostIP + ":" + row.HostPort
+				}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(6))
+
+				// Card 2: Ports & Networks.
+				forwards := containerPortForwards(ins.NetworkSettings)
+				portsSummary := formatInspectPorts(ins.NetworkSettings)
+				hasNetworks := ins.NetworkSettings != nil && len(ins.NetworkSettings.Networks) > 0
+				if portsSummary != "—" || len(forwards) > 0 || hasNetworks {
+					layout.Panel(func() {
+						if portsSummary != "—" || len(forwards) > 0 {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								a.sectionHeading("Port Forwards", "arrow-up-right")
+								if len(forwards) > 0 {
+									display.Badge(fmt.Sprintf("%d", len(forwards)), display.BadgeOptions{Variant: display.BadgeNeutral})
 								}
-								ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(2, 4), s.Align(s.Center)).Children(func() {
-									if row.URL != "" {
-										target := row.URL
-										button.Ghost(hostDisplay, func() {
-											if err := a.openExternal(target); err != nil {
-												a.notice.Set(notice{text: "Could not open " + target + ": " + err.Error(), err: true})
+							})
+							inspectRow(tr(lang, "Ports"), portsSummary, true)
+							if len(forwards) > 0 {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(6, 10), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.6))).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Padding(2, 0, 4, 0), s.BorderColor(s.Palette.Border.Alpha(0.6)), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+										typography.Caption(tr(lang, "Host Port")).Style(s.Width(168), s.NoShrink(true), s.FontWeight(600))
+										typography.Caption(tr(lang, "Container Port")).Style(s.Width(120), s.NoShrink(true), s.FontWeight(600))
+										typography.Caption(tr(lang, "Protocol")).Style(s.Grow(1), s.Basis(0), s.FontWeight(600))
+									})
+									for _, pf := range forwards {
+										row := pf
+										hostDisplay := row.HostPort
+										if row.HostIP != "" {
+											hostDisplay = row.HostIP + ":" + row.HostPort
+										}
+										ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Padding(3, 0), s.Align(s.Center)).Children(func() {
+											if row.URL != "" {
+												target := row.URL
+												ui.ButtonBase().OnClick(func() {
+													if err := a.openExternal(target); err != nil {
+														a.notice.Set(notice{text: a.trf("Could not open %s: %s", target, err.Error()), err: true})
+													}
+												}).Key("open-port:"+target).Label("Open "+target).
+													Style(s.Width(168), s.NoShrink(true), s.Height(22), s.Padding(0), s.Justify(s.Start), s.Align(s.Center), s.Background(s.Transparent), s.Cursor(s.CursorPointer)).
+													Tooltip("Open " + target).
+													Children(func() {
+														ui.Text(hostDisplay).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+													})
+											} else {
+												ui.Text(hostDisplay).Selectable().Style(s.Width(168), s.NoShrink(true), s.Font("monospace"), s.FontSize(12))
 											}
-										}).Key("open-port:"+target).Label("Open "+target).
-											Style(s.Width(140), s.NoShrink(true), s.Height(22), s.Padding(0, 2), s.TextAlign(s.Start), s.FontSize(12), s.FontWeight(550), s.TextColor(s.Palette.Accent)).
-											Tooltip("Open " + target)
-									} else {
-										ui.Text(hostDisplay).Style(s.Width(140), s.NoShrink(true), s.FontSize(12))
+											ui.Text(row.ContainerPort).Selectable().Style(s.Width(120), s.NoShrink(true), s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+											ui.Text(row.Protocol).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.Basis(0))
+										})
 									}
-									ui.Text(row.ContainerPort).Style(s.Width(120), s.NoShrink(true), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-									ui.Text(row.Protocol).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.Basis(0))
 								})
+							}
+						}
+
+						if hasNetworks {
+							if portsSummary != "—" || len(forwards) > 0 {
+								ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(4, 0), s.Background(s.Palette.Border.Alpha(0.6)))
+							}
+							names := make([]string, 0, len(ins.NetworkSettings.Networks))
+							for k := range ins.NetworkSettings.Networks {
+								names = append(names, k)
+							}
+							sort.Strings(names)
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								a.sectionHeading("Networks", "network")
+								display.Badge(fmt.Sprintf("%d", len(names)), display.BadgeOptions{Variant: display.BadgeNeutral})
+							})
+							for _, name := range names {
+								netName := name
+								ep := ins.NetworkSettings.Networks[netName]
+								if ep == nil {
+									continue
+								}
+								var parts []string
+								if ep.IPAddress.IsValid() && !ep.IPAddress.IsUnspecified() {
+									parts = append(parts, "IP "+ep.IPAddress.String())
+								}
+								if ep.Gateway.IsValid() && !ep.Gateway.IsUnspecified() {
+									parts = append(parts, "GW "+ep.Gateway.String())
+								}
+								if len(ep.MacAddress) > 0 {
+									parts = append(parts, "MAC "+ep.MacAddress.String())
+								}
+								val := "connected"
+								if len(parts) > 0 {
+									val = strings.Join(parts, " · ")
+								}
+								netID := ep.NetworkID
+								ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
+									ui.ButtonBase().OnClick(func() {
+										a.openNetworkByName(netID, netName)
+									}).Key("detail-net:"+netName).Label(netName).
+										Style(s.Width(120), s.NoShrink(true), s.Height(22), s.Padding(0), s.Justify(s.Start), s.Align(s.Center), s.Background(s.Transparent), s.Cursor(s.CursorPointer)).
+										Tooltip("Inspect network " + netName).
+										Children(func() {
+											ui.Text(netName).Style(s.FontSize(12.5), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Ellipsis("…"))
+										})
+									ui.Text(val).Selectable().Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0)).Tooltip(val)
+								})
+							}
+						}
+					}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(8))
+				}
+
+				// Card 3: Mounts.
+				mounts := formatMounts(ins.Mounts)
+				layout.Panel(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						a.sectionHeading("Mounts", "hard-drive")
+						if len(mounts) > 0 {
+							display.Badge(fmt.Sprintf("%d", len(mounts)), display.BadgeOptions{Variant: display.BadgeNeutral})
+						}
+					})
+					if len(mounts) == 0 {
+						typography.Caption(tr(lang, "None"))
+					}
+					for i, m := range mounts {
+						mp := ins.Mounts[i]
+						mode := tr(lang, "Read-write")
+						if !mp.RW {
+							mode = tr(lang, "Read-only")
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Padding(3, 0)).Children(func() {
+							if mp.Name != "" {
+								volName := mp.Name
+								inlineLink("mount-vol:"+volName+":"+mp.Destination, m, "Inspect volume "+volName, func() {
+									a.openVolumeByName(volName)
+								})
+							} else {
+								ui.Text(m).Selectable().Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0)).Tooltip(m)
+							}
+							ui.Spacer()
+							display.Badge(mode, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.NoShrink(true))
+						})
+					}
+				}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(6))
+
+				// Card 4: Environment variables (wide key column + selectable values).
+				envCount := 0
+				if ins.Config != nil {
+					envCount = len(ins.Config.Env)
+				}
+				layout.Panel(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						a.sectionHeading("Environment variables", "key")
+						display.Badge(trPlural(lang, envCount, "variable", "variables", "个变量"), display.BadgeOptions{Variant: display.BadgeNeutral})
+					})
+					if envCount == 0 {
+						typography.Caption(tr(lang, "None"))
+					} else {
+						envVars := append([]string(nil), ins.Config.Env...)
+						sort.Strings(envVars)
+						ui.Column().Style(s.Width(s.Fill), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.6))).Children(func() {
+							for i, kv := range envVars {
+								k, v, ok := strings.Cut(kv, "=")
+								if !ok {
+									k, v = kv, ""
+								}
+								inspectKVRow(k, v, i > 0)
 							}
 						})
 					}
-					envCount := 0
-					if ins.Config != nil {
-						envCount = len(ins.Config.Env)
-					}
-					inspectRow(tr(lang, "Environment"), trPlural(lang, envCount, "variable", "variables", "个变量"), false)
-					mounts := formatMounts(ins.Mounts)
-					if len(mounts) == 0 {
-						inspectRow(tr(lang, "Mounts"), tr(lang, "None"), false)
-					}
-					for i, m := range mounts {
-						label := tr(lang, "Mounts")
-						if i > 0 {
-							label = ""
-						}
-						mp := ins.Mounts[i]
-						if mp.Name != "" {
-							volName := mp.Name
-							ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-								if label != "" {
-									typography.Caption(label).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
-								} else {
-									ui.Box().Style(s.Width(92), s.NoShrink(true))
-								}
-								button.Ghost(m, func() {
-									a.openVolumeByName(volName)
-								}).Key("mount-vol:"+volName+":"+mp.Destination).
-									Style(s.Height(22), s.Padding(0, 2), s.FontSize(12.5), s.TextColor(s.Palette.Accent), s.TextAlign(s.Start)).
-									Tooltip("Inspect volume " + volName)
-							})
-						} else {
-							inspectRow(label, m, false)
-						}
-					}
+				}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(8))
 
-					// Detailed environment variables list.
-					if ins.Config != nil && len(ins.Config.Env) > 0 {
-						ui.Box().Style(s.Height(6))
-						a.sectionHeading("Environment variables", "key")
-						envVars := append([]string(nil), ins.Config.Env...)
-						sort.Strings(envVars)
-						for _, kv := range envVars {
-							k, v, ok := strings.Cut(kv, "=")
-							if !ok {
-								inspectRow(kv, "", true)
-							} else {
-								inspectRow(k, v, true)
-							}
-						}
+				// Card 5: Labels (wide key column + selectable values).
+				if ins.Config != nil && len(ins.Config.Labels) > 0 {
+					keys := make([]string, 0, len(ins.Config.Labels))
+					for k := range ins.Config.Labels {
+						keys = append(keys, k)
 					}
-
-					// Attached networks (clickable to open network detail).
-					if ins.NetworkSettings != nil && len(ins.NetworkSettings.Networks) > 0 {
-						ui.Box().Style(s.Height(6))
-						a.sectionHeading("Networks", "network")
-						names := make([]string, 0, len(ins.NetworkSettings.Networks))
-						for k := range ins.NetworkSettings.Networks {
-							names = append(names, k)
-						}
-						sort.Strings(names)
-						for _, name := range names {
-							netName := name
-							ep := ins.NetworkSettings.Networks[netName]
-							if ep == nil {
-								continue
+					sort.Strings(keys)
+					layout.Panel(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+							a.sectionHeading("Labels", "tag")
+							display.Badge(fmt.Sprintf("%d", len(keys)), display.BadgeOptions{Variant: display.BadgeNeutral})
+						})
+						ui.Column().Style(s.Width(s.Fill), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.6))).Children(func() {
+							for i, k := range keys {
+								inspectKVRow(k, ins.Config.Labels[k], i > 0)
 							}
-							var parts []string
-							if ep.IPAddress.IsValid() && !ep.IPAddress.IsUnspecified() {
-								parts = append(parts, "IP "+ep.IPAddress.String())
-							}
-							if ep.Gateway.IsValid() && !ep.Gateway.IsUnspecified() {
-								parts = append(parts, "GW "+ep.Gateway.String())
-							}
-							if len(ep.MacAddress) > 0 {
-								parts = append(parts, "MAC "+ep.MacAddress.String())
-							}
-							val := "connected"
-							if len(parts) > 0 {
-								val = strings.Join(parts, " · ")
-							}
-							netID := ep.NetworkID
-							ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-								button.Ghost(netName, func() {
-									a.openNetworkByName(netID, netName)
-								}).Key("detail-net:"+netName).
-									Style(s.Width(92), s.NoShrink(true), s.Height(22), s.Padding(0, 2), s.FontSize(12), s.TextAlign(s.Start), s.TextColor(s.Palette.Accent)).
-									Tooltip("Inspect network " + netName)
-								ui.Text(val).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0)).Tooltip(val)
-							})
-						}
-					}
-
-					// Container labels.
-					if ins.Config != nil && len(ins.Config.Labels) > 0 {
-						ui.Box().Style(s.Height(6))
-						a.sectionHeading("Labels", "tag")
-						keys := make([]string, 0, len(ins.Config.Labels))
-						for k := range ins.Config.Labels {
-							keys = append(keys, k)
-						}
-						sort.Strings(keys)
-						for _, k := range keys {
-							inspectRow(k, ins.Config.Labels[k], true)
-						}
-					}
-				})
+						})
+					}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(8))
+				}
 			})
-		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
+		})
 	})
 }
 
+// inspectKVRow renders a key/value entry with a generous monospace key column
+// (so env var names and label keys don't truncate prematurely) and selectable
+// value text.
+func inspectKVRow(key, value string, topBorder bool) {
+	rowStyle := s.Of(s.Width(s.Fill), s.Gap(12), s.Padding(5, 10), s.Align(s.Start))
+	if topBorder {
+		rowStyle = s.Of(rowStyle, s.BorderColor(s.Palette.Border.Alpha(0.45)), s.BorderWidth(1, 0, 0, 0))
+	}
+	ui.Row().Style(rowStyle).Children(func() {
+		ui.Text(key).Selectable().Style(
+			s.Width(s.Percent(40)), s.MaxWidth(260), s.NoShrink(true), s.Font("monospace"), s.FontSize(11.5),
+			s.FontWeight(550), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"),
+		).Tooltip(key)
+		if value == "" {
+			ui.Text("—").Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.Basis(0))
+		} else {
+			ui.Text(value).Selectable().Style(
+				s.Font("monospace"), s.FontSize(11.5), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…"),
+			).Tooltip(value)
+		}
+	})
+}
+
+// inlineLink draws a flush-left clickable accent text link without extra button
+// padding so overview values align cleanly with plain text rows.
+func inlineLink(key, text, tip string, onClick func()) {
+	ui.ButtonBase().OnClick(onClick).Key(key).Label(text).
+		Style(s.Height(22), s.Padding(0), s.Justify(s.Start), s.Align(s.Center), s.Background(s.Transparent), s.Cursor(s.CursorPointer)).
+		Tooltip(tip).
+		Children(func() {
+			ui.Text(text).Style(s.FontSize(12.5), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Ellipsis("…"))
+		})
+}
+
 // inspectRow is one label/value line of the inspect summary. Long values
-// such as the ID keep their full text in a tooltip.
+// such as the ID keep their full text in a tooltip and can be selected.
 func inspectRow(label, value string, mono bool) {
+	if value == "" {
+		value = "—"
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
 		if label != "" {
-			typography.Caption(label).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
+			typography.Caption(label).Style(s.Width(96), s.NoShrink(true), s.SingleLine(true))
 		} else {
-			ui.Box().Style(s.Width(92), s.NoShrink(true))
+			ui.Box().Style(s.Width(96), s.NoShrink(true))
 		}
-		el := ui.Text(value).Style(s.FontSize(12.5), s.Grow(1), s.Basis(0))
+		el := ui.Text(value).Selectable().Style(s.FontSize(12.5), s.Grow(1), s.Basis(0))
 		if mono {
 			el.Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"))
 		}
@@ -605,10 +691,8 @@ func inspectRow(label, value string, mono bool) {
 
 func (a *App) inspectLinkRow(label, value string, onClick func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-		typography.Caption(label).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
-		button.Ghost(value, onClick).Key("inspect-link:"+label+":"+value).
-			Style(s.Height(22), s.Padding(0, 2), s.FontSize(12.5), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.TextAlign(s.Start)).
-			Tooltip(value)
+		typography.Caption(label).Style(s.Width(96), s.NoShrink(true), s.SingleLine(true))
+		inlineLink("inspect-link:"+label+":"+value, value, value, onClick)
 	})
 }
 
@@ -626,9 +710,6 @@ func (a *App) healthBadge(status string) {
 }
 
 func (a *App) openImageByRef(ref, imgID string) {
-	if a.page.Get() == pageDetail {
-		a.stopDetailActivity()
-	}
 	repo, tag := splitRepoTag(ref)
 	for _, im := range a.images.Peek() {
 		if (imgID != "" && im.ID == imgID) || (ref != "" && len(im.RepoTags) > 0 && im.RepoTags[0] == ref) {
@@ -640,9 +721,6 @@ func (a *App) openImageByRef(ref, imgID string) {
 }
 
 func (a *App) openVolumeByName(name string) {
-	if a.page.Get() == pageDetail {
-		a.stopDetailActivity()
-	}
 	for _, v := range a.volumes.Peek() {
 		if v.Name == name {
 			a.openVolume(v)
@@ -653,9 +731,6 @@ func (a *App) openVolumeByName(name string) {
 }
 
 func (a *App) openNetworkByName(id, name string) {
-	if a.page.Get() == pageDetail {
-		a.stopDetailActivity()
-	}
 	targetID := id
 	if targetID == "" {
 		for _, n := range a.networks.Peek() {
@@ -678,23 +753,11 @@ func insID(ins container.InspectResponse, fallback string) string {
 	return fallback
 }
 
-// inspectStateLabel renders the inspect state, as "running (running)" or
-// "exited (stopped)".
-func inspectStateLabel(st *container.State) string {
-	if st == nil {
-		return "unknown"
+func localizedInspectState(lang string, st *container.State) string {
+	if st == nil || st.Status == "" {
+		return tr(lang, "unknown")
 	}
-	label := string(st.Status)
-	if label == "" {
-		label = "unknown"
-	}
-	switch {
-	case st.Running:
-		label += " (running)"
-	case st.Status != "":
-		label += " (stopped)"
-	}
-	return label
+	return tr(lang, string(st.Status))
 }
 
 // logsSection draws the log viewer: search, level filter, timestamps, tail
@@ -705,14 +768,18 @@ func (a *App) logsSection() {
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 		a.sectionHeading("Container output", "scroll-text")
 		ui.Spacer()
+
+		button.CopyButton(tr(lang, "Copy"), a.visibleLogText, button.CopyButtonOptions{}).Key("logs-copy").Tooltip(tr(lang, "Copy matching lines")).Style(s.Height(26), s.Padding(2, 8))
+		button.IconLabel(tr(lang, "Export"), "download", a.exportLogs).Key("logs-export").Tooltip(tr(lang, "Export matching lines")).Style(s.Height(26), s.Padding(2, 8))
+		button.Ghost(tr(lang, "Clear"), a.clearLogs).Key("logs-clear").Style(s.Height(26), s.Padding(2, 8))
 		choice.Dropdown("Log lines", logTailOptions, d.LogsTail).Key("logs-tail").Style(s.Width(76), s.MinWidth(76), s.Height(28), s.Padding(2, 6)).OnChange(a.loadLogs)
 		ui.Show(compactWindow(), func() {
 			ui.Show(d.LogsFollow, func() {
-				button.IconButton(tr(lang, "Stop following"), "pause", a.stopFollowing).Key("logs-stop").Style(s.Size(28))
+				button.IconButton(tr(lang, "Stop following"), "pause", a.stopFollowing).Key("logs-stop").Tooltip(tr(lang, "Stop following")).Style(s.Size(28))
 			}, func() {
-				button.IconButton(tr(lang, "Follow"), "play", a.startFollowing).Key("logs-follow").Style(s.Size(28))
+				button.IconButton(tr(lang, "Follow"), "play", a.startFollowing).Key("logs-follow").Tooltip(tr(lang, "Follow")).Style(s.Size(28))
 			})
-			button.IconButton(tr(lang, "Reload logs"), "refresh-cw", a.loadLogs).Key("logs-reload").Style(s.Size(28))
+			button.IconButton(tr(lang, "Reload logs"), "refresh-cw", a.loadLogs).Key("logs-reload").Tooltip(tr(lang, "Reload logs")).Disabled(func() bool { return d.LogsState.Get() == LoadLoading }).Style(s.Size(28))
 		}, func() {
 			ui.Show(d.LogsFollow, func() {
 				button.Soft(tr(lang, "Stop following"), a.stopFollowing).Key("logs-stop").Style(s.Height(28), s.Padding(2, 8))
@@ -723,17 +790,14 @@ func (a *App) logsSection() {
 		})
 	})
 
-	// Second bar: search, stream filter, level filter, timestamps, wrap, copy, export and clear.
+	// Filters stay mounted while the follow and reload controls change.
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		input.SearchInput(d.LogsFilter, input.SearchInputOptions{Placeholder: tr(lang, "Filter logs")}).Key("logs-filter").Style(s.Grow(1), s.Basis(0), s.MaxWidth(260))
+		filterField(d.LogsFilter, tr(lang, "Filter logs")).Key("logs-filter").Style(s.Grow(1), s.Basis(0), s.MaxWidth(260))
 		translatedDropdown("Log stream", logStreamOptions, d.LogsStream, lang, a.loadLogs).Key("logs-stream").Style(s.Width(80), s.MinWidth(74), s.Height(28), s.Padding(2, 6))
 		translatedDropdown("Log level", logLevelOptions, d.LogsLevel, lang, nil).Key("logs-level").Style(s.Width(80), s.MinWidth(74), s.Height(28), s.Padding(2, 6))
 		choice.Toggle(tr(lang, "Timestamps"), d.LogsTimestamps).Key("logs-timestamps").OnChange(a.loadLogs)
 		choice.Toggle(tr(lang, "Wrap"), d.LogsWrap).Key("logs-wrap")
-		ui.Spacer()
-		button.CopyButton(tr(lang, "Copy"), func() string { return strings.Join(d.Logs.Peek(), "\n") }, button.CopyButtonOptions{}).Key("logs-copy").Style(s.Height(26), s.Padding(2, 8))
-		button.IconLabel(tr(lang, "Export"), "download", a.exportLogs).Key("logs-export").Style(s.Height(26), s.Padding(2, 8))
-		button.Ghost(tr(lang, "Clear"), a.clearLogs).Key("logs-clear").Style(s.Height(26), s.Padding(2, 8))
+
 	})
 
 	ui.Dynamic(func() {
@@ -743,7 +807,7 @@ func (a *App) logsSection() {
 			return
 		case LoadError:
 			layout.Panel(func() {
-				ui.Text(d.LogsErr).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.MaxWidth(640), s.LineHeight(1.35))
+				ui.Text(tr(lang, d.LogsErr.Get())).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.MaxWidth(640), s.LineHeight(1.35))
 				button.Solid(tr(lang, "Retry logs"), a.loadLogs)
 			}).Style(s.Width(s.Fill), s.Padding(12, 14))
 			return
@@ -762,28 +826,17 @@ func (a *App) logsSection() {
 			return
 		}
 
-		base := d.LogsBase.Get()
-		q := strings.ToLower(strings.TrimSpace(d.LogsFilter.Get()))
-		lvl := d.LogsLevel.Get()
-		lines := make([]logLine, 0, len(logs))
-		for i, line := range logs {
-			if lvl != "" && lvl != logLevelAll && detectLogLevel(line) != lvl {
-				continue
-			}
-			if q != "" && !strings.Contains(strings.ToLower(line), q) {
-				continue
-			}
-			lines = append(lines, logLine{num: base + i, text: line})
-		}
-
+		lines := a.visibleLogLines()
 		if len(lines) == 0 {
 			msg := fmt.Sprintf("0 of %d lines match the filter.", len(logs))
 			if lang == langZH {
 				msg = fmt.Sprintf("0 / %d 行匹配筛选条件。", len(logs))
 			}
 			typography.Caption(msg).Style(s.NoShrink(true))
+			button.Outline(tr(lang, "Clear filter"), func() { d.LogsFilter.Set(""); d.LogsLevel.Set(logLevelAll) })
 			return
 		}
+		q, lvl := strings.TrimSpace(d.LogsFilter.Get()), d.LogsLevel.Get()
 		if q != "" || (lvl != "" && lvl != logLevelAll) {
 			msg := fmt.Sprintf("%d of %d lines", len(lines), len(logs))
 			if lang == langZH {
@@ -815,7 +868,7 @@ func (a *App) logsSection() {
 			if followEnd {
 				list.FollowEnd()
 			}
-			list.Style(s.Grow(1), s.Basis(0)).Label("Container logs")
+			list.Style(s.Grow(1), s.Basis(0)).Label("Container logs").Selectable()
 		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(70), s.Padding(8, 10))
 	})
 }
@@ -858,42 +911,74 @@ func publishedPortURLs(ns *container.NetworkSettings) []string {
 	return out
 }
 
-// exportLogs writes the currently buffered container logs to a user-chosen file.
+func (a *App) visibleLogLines() []logLine {
+	d := &a.detail
+	logs := d.Logs.Get()
+	base := d.LogsBase.Get()
+	q := strings.ToLower(strings.TrimSpace(d.LogsFilter.Get()))
+	lvl := d.LogsLevel.Get()
+	lines := make([]logLine, 0, len(logs))
+	for i, line := range logs {
+		if lvl != "" && lvl != logLevelAll && detectLogLevel(line) != lvl {
+			continue
+		}
+		if q != "" && !strings.Contains(strings.ToLower(line), q) {
+			continue
+		}
+		lines = append(lines, logLine{num: base + i, text: line})
+	}
+
+	return lines
+}
+
+func (a *App) visibleLogText() string {
+	return logText(a.visibleLogLines())
+}
+
+func logText(lines []logLine) string {
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line.text)
+	}
+	return b.String()
+}
+
+// Export the same snapshot and filter as Copy, before opening the save dialog.
 func (a *App) exportLogs() {
-	lines := append([]string(nil), a.detail.Logs.Get()...)
+	lines := a.visibleLogLines()
 	if len(lines) == 0 {
-		a.notice.Set(notice{text: "No logs to export.", err: true})
+		a.notice.Set(notice{text: a.tr("No logs to export."), err: true})
 		return
 	}
+	title := a.tr("Export container logs")
+	text := logText(lines)
 	name := a.detail.Name.Get()
 	if name == "" {
 		name = shortID(a.detail.ID.Get())
 	}
-	a.runAsync(func() {
+	a.runDaemonTask(func(task daemonTask) {
 		dst, err := a.saveDialog(mygo.SaveDialogOptions{
-			Title:       "Export container logs",
+			Title:       title,
 			DefaultPath: name + ".log",
 		})
 		if err != nil {
-			a.post(func() {
-				if !a.closed {
-					a.notice.Set(notice{text: "Could not open save dialog: " + err.Error(), err: true})
-				}
+			task.post(func() {
+				a.notice.Set(notice{text: a.trf("Could not open save dialog: %s", err), err: true})
 			})
 			return
 		}
 		if strings.TrimSpace(dst) == "" {
 			return
 		}
-		writeErr := os.WriteFile(dst, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		_, writeErr := saveExport(task.ctx, dst, strings.NewReader(text+"\n"))
+		task.post(func() {
 			if writeErr != nil {
-				a.notice.Set(notice{text: "Could not save logs: " + writeErr.Error(), err: true})
+				a.notice.Set(notice{text: a.trf("Could not save logs: %s", writeErr), err: true})
 			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Exported %s to %s.", plural(len(lines), "log line", "log lines"), dst)})
+				a.notice.Set(notice{text: a.trf("Exported %s to %s.", trPlural(a.lang.Peek(), len(lines), "log line", "log lines", "行日志"), dst)})
 			}
 		})
 	})
@@ -958,7 +1043,7 @@ func (a *App) topSection() {
 			ui.Text(tr(lang, "Loading processes…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
 		case LoadError:
-			ui.Text(d.TopErr.Get()).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
+			ui.Text(tr(lang, d.TopErr.Get())).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
 			return
 		}
 		res := d.Top.Get()
@@ -982,13 +1067,13 @@ func (a *App) topSection() {
 			}
 			cols[i] = col
 		}
-		data.DataTable("Processes", rows, func(r procRow) int { return r.idx }, cols, func(r procRow, col int) {
+		appTable("Processes", nil, rows, func(r procRow) int { return r.idx }, cols, func(r procRow, col int) {
 			val := ""
 			if col < len(r.cols) {
 				val = r.cols[col]
 			}
 			ui.Text(val).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(val)
-		}, data.DataTableOptions[int]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+		}, nil, a.activeTopRow, nil).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 	})
 }
 
@@ -1056,7 +1141,7 @@ func (a *App) diffSection() {
 			ui.Text(tr(lang, "Loading filesystem changes…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 			return
 		case LoadError:
-			ui.Text(d.DiffErr.Get()).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
+			ui.Text(tr(lang, d.DiffErr.Get())).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
 			return
 		}
 		changes := d.Diff.Get()
@@ -1069,13 +1154,13 @@ func (a *App) diffSection() {
 			{Title: tr(lang, "Change"), Width: 96},
 			{Title: tr(lang, "Path"), MinWidth: 200},
 		}
-		data.DataTable("Filesystem changes", changes, func(c container.FilesystemChange) string { return c.Path }, cols, func(c container.FilesystemChange, col int) {
+		appTable("Filesystem changes", nil, changes, func(c container.FilesystemChange) string { return c.Path }, cols, func(c container.FilesystemChange, col int) {
 			if col == 0 {
 				lbl, variant := diffKindBadge(c.Kind)
 				display.Badge(tr(lang, lbl), display.BadgeOptions{Variant: variant})
 				return
 			}
 			ui.Text(c.Path).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(c.Path)
-		}, data.DataTableOptions[string]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+		}, nil, a.activeDiffRow, nil).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 	})
 }

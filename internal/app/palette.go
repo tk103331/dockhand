@@ -37,7 +37,7 @@ func newPaletteState() paletteState {
 }
 
 func (a *App) openCommandPalette() {
-	if a.confirm.Get() != nil {
+	if a.hasOpenDialog() {
 		return
 	}
 	a.palette.Query.Set("")
@@ -121,8 +121,7 @@ func (a *App) buildPaletteItems(query string) []paletteItem {
 			Subtitle: sub,
 			Glyph:    "boxes",
 			Run: func() {
-				a.composeFilter.Set(p.Name)
-				a.navigate(pageCompose)
+				a.openCompose(p.Name)
 			},
 		})
 	}
@@ -229,7 +228,7 @@ func (a *App) buildPaletteItems(query string) []paletteItem {
 		{pageBuilds, "Go to Builds", "hammer"},
 		{pageNetworks, "Go to Networks", "network"},
 		{pageEvents, "Go to Events", "activity"},
-		{pageStorage, "Go to Storage", "hard-drive"},
+		{pageStorage, "Go to System", "hard-drive"},
 	}
 	for _, pg := range pages {
 		target := pg.p
@@ -252,6 +251,7 @@ func (a *App) buildPaletteItems(query string) []paletteItem {
 
 func (a *App) commandPaletteDialog() {
 	lang := a.lang.Peek()
+	size := ui.Current().Size()
 	f := &a.palette
 	ui.Dialog(f.Open, func(panel ui.Element) {
 		panel.Label(tr(lang, "Quick Jump")).Style(s.Width(640), s.MaxWidth(720), s.Padding(16, 18), s.Gap(10))
@@ -259,7 +259,7 @@ func (a *App) commandPaletteDialog() {
 			f.ActiveIdx.Set(0)
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-			typography.Heading(tr(lang, "Quick Jump"), 4).Style(s.SingleLine(true))
+			pageHeading(tr(lang, "Quick Jump"), "search")
 			ui.Spacer()
 			hint := "↑↓ Navigate · ↵ Open · ESC"
 			if lang == langZH {
@@ -322,7 +322,7 @@ func (a *App) commandPaletteDialog() {
 			if activeIdx < 0 || activeIdx >= len(items) {
 				activeIdx = 0
 			}
-			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(380)).Children(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(func() float32 { return min(380, size.Get().Height-154) })).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 					for i, it := range items {
 						idx := i
@@ -336,7 +336,7 @@ func (a *App) commandPaletteDialog() {
 							rowBorder = s.Palette.Accent.Alpha(0.35)
 							titleCol = s.Palette.Accent
 						}
-						ui.ButtonBase().OnClick(func() {
+						row := ui.ButtonBase().OnClick(func() {
 							a.closeCommandPalette()
 							if item.Run != nil {
 								item.Run()
@@ -358,6 +358,9 @@ func (a *App) commandPaletteDialog() {
 							}
 							display.Badge(item.Category, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.Padding(1, 6), s.AlignSelf(s.Center), s.NoShrink(true))
 						})
+						if active {
+							row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+						}
 					}
 				})
 			})

@@ -2,9 +2,10 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
-	"github.com/ELY-Open-Source/CrychicUI/data"
 	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
@@ -189,6 +190,8 @@ func (a *App) toggleEvents() {
 // clearEvents empties the events list without touching the subscription.
 func (a *App) clearEvents() {
 	a.events.Set(nil)
+	a.activeEventRow.Set(0)
+	a.eventFilter.Set("")
 	a.invalidate()
 }
 
@@ -216,21 +219,42 @@ func actorLabel(ev docker.Event) string {
 	return "—"
 }
 
+func (a *App) filteredEvents() []eventEntry {
+	all := a.events.Get()
+	q := strings.ToLower(strings.TrimSpace(a.eventFilter.Get()))
+	if q == "" {
+		return all
+	}
+	var rows []eventEntry
+	for _, entry := range all {
+		e := entry.ev
+		for _, field := range []string{e.Type, e.Action, e.ActorName, e.ActorID} {
+			if strings.Contains(strings.ToLower(field), q) {
+				rows = append(rows, entry)
+				break
+			}
+		}
+	}
+	return rows
+}
+
 // eventsView draws the daemon event stream, newest first.
 func (a *App) eventsView() {
 	lang := a.lang.Peek()
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		typography.Heading(tr(lang, "Events"), 3).Style(s.SingleLine(true))
+		pageHeading(tr(lang, "Events"), "activity")
 		ui.Show(func() bool { return a.eventsStreaming.Get() && a.eventsState.Get() == LoadLoaded }, func() {
 			display.StatusBadge(tr(lang, "Live"), true).Style(s.AlignSelf(s.Center))
 		})
 		ui.Spacer()
+		filterField(a.eventFilter, tr(lang, "Filter events")).Style(s.Width(186), s.MinWidth(112))
 		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
 			button.IconLabel(tr(lang, "Pause"), "pause", a.toggleEvents).Key("events-toggle")
 		}, func() {
 			button.IconLabel(tr(lang, "Resume"), "play", a.toggleEvents).Key("events-toggle")
 		})
-		button.IconLabel(tr(lang, "Clear"), "list-x", a.clearEvents).Key("events-clear")
+		button.IconLabel(tr(lang, "Clear"), "list-x", a.clearEvents).Key("events-clear").
+			Disabled(func() bool { return len(a.events.Get()) == 0 && a.eventFilter.Get() == "" })
 	})
 
 	ui.Dynamic(func() {
@@ -249,7 +273,15 @@ func (a *App) eventsView() {
 			return
 		}
 
+		rows := a.filteredEvents()
 		label := trPlural(lang, len(a.events.Get()), "event", "events", "条事件")
+		if len(rows) != len(a.events.Get()) {
+			if lang == langZH {
+				label = fmt.Sprintf("%d / %s", len(rows), label)
+			} else {
+				label = fmt.Sprintf("%d of %s", len(rows), label)
+			}
+		}
 		if !a.eventsStreaming.Get() && !a.eventsPaused.Get() {
 			if lang == langZH {
 				label += " · 流已结束"
@@ -267,22 +299,25 @@ func (a *App) eventsView() {
 			if a.eventsPaused.Get() {
 				text = tr(lang, "Paused. Press Resume to keep receiving events.")
 			}
-			ui.Text(text).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			listEmpty("activity", text, "", "", nil)
 			return
 		}
 
-		rows := a.events.Get()
+		if len(rows) == 0 {
+			listEmpty("search", tr(lang, "No events match the filter."), "", tr(lang, "Clear filter"), func() { a.eventFilter.Set("") })
+			return
+		}
 		cols := []ui.TableColumn{
-			{Title: tr(lang, "Time"), Width: 172},
+			{Title: tr(lang, "Time"), Width: tableTimeWidth},
 			{Title: tr(lang, "Type"), Width: 104},
 			{Title: tr(lang, "Action"), MinWidth: 120},
 			{Title: tr(lang, "Actor"), MinWidth: 140},
 		}
-		data.DataTable("Events", rows, func(e eventEntry) int { return e.num }, cols, func(e eventEntry, col int) {
+		appTable("Events", nil, rows, func(e eventEntry) int { return e.num }, cols, func(e eventEntry, col int) {
 			ev := e.ev
 			switch col {
 			case 0:
-				ui.Text(formatUnix(ev.Time)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				tableTimestamp(formatUnix(ev.Time))
 			case 1:
 				ui.Text(ev.Type).Style(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ev.Type)
 			case 2:
@@ -294,6 +329,40 @@ func (a *App) eventsView() {
 					el.Tooltip(actor + "\n" + ev.ActorID)
 				}
 			}
-		}, data.DataTableOptions[int]{}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+		}, nil, a.activeEventRow, func(e eventEntry) { a.openEventActor(e.ev) }).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 	})
+}
+
+func (a *App) openEventActor(ev docker.Event) {
+	switch ev.Type {
+	case "container":
+		for _, ct := range a.containers.Peek() {
+			name := displayContainerName(ct)
+			if (ev.ActorID != "" && ct.ID == ev.ActorID) || (ev.ActorName != "" && name == ev.ActorName) {
+				a.openContainer(ct.ID, name)
+				return
+			}
+		}
+	case "image":
+		for _, r := range imageRowsOf(a.images.Peek()) {
+			if (ev.ActorID != "" && (r.img.ID == ev.ActorID || r.ref == ev.ActorID)) || (ev.ActorName != "" && r.ref == ev.ActorName) {
+				a.openImage(r)
+				return
+			}
+		}
+	case "volume":
+		for _, v := range a.volumes.Peek() {
+			if (ev.ActorID != "" && v.Name == ev.ActorID) || (ev.ActorName != "" && v.Name == ev.ActorName) {
+				a.openVolume(v)
+				return
+			}
+		}
+	case "network":
+		for _, n := range a.networks.Peek() {
+			if (ev.ActorID != "" && n.ID == ev.ActorID) || (ev.ActorName != "" && n.Name == ev.ActorName) {
+				a.openNetwork(n.ID, n.Name)
+				return
+			}
+		}
+	}
 }

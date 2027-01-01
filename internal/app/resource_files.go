@@ -14,7 +14,7 @@ import (
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/feedback"
-	"github.com/ELY-Open-Source/CrychicUI/input"
+
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo"
@@ -222,7 +222,7 @@ func (a *App) loadResourceFiles(f *resourceFilesState, relDir string) {
 				if res.ExitCode != 0 {
 					msg := strings.TrimSpace(res.Output)
 					if msg == "" {
-						msg = fmt.Sprintf("Could not list %s (exit code %d).", absDir, res.ExitCode)
+						msg = a.trf("Could not list %s (exit code %d).", absDir, res.ExitCode)
 					}
 					f.Entries.Set(nil)
 					f.State.Set(LoadError)
@@ -440,40 +440,33 @@ func (a *App) downloadResourceFile(f *resourceFilesState, relPath string) {
 		leaf = "file"
 	}
 	engine := a.engine
-	a.runAsync(func() {
+	a.runDaemonTask(func(task daemonTask) {
 		dst, err := a.saveDialog(mygo.SaveDialogOptions{
-			Title:       "Download file",
+			Title:       a.tr("Download file"),
 			DefaultPath: leaf,
 		})
 		if err != nil || strings.TrimSpace(dst) == "" {
 			if err != nil {
-				a.post(func() {
-					if !a.closed {
-						a.notice.Set(notice{text: "Could not open save dialog: " + err.Error(), err: true})
-					}
+				task.post(func() {
+					a.notice.Set(notice{text: a.trf("Could not open save dialog: %s", err), err: true})
 				})
 			}
 			return
 		}
-		rc, err := engine.CopyFromContainer(context.Background(), cid, absPath)
+		rc, err := engine.CopyFromContainer(task.ctx, cid, absPath)
 		if err != nil {
-			a.post(func() {
-				if !a.closed {
-					a.notice.Set(notice{text: "Could not download " + leaf + ": " + docker.UserMessage(err), err: true})
-				}
+			task.post(func() {
+				a.notice.Set(notice{text: a.trf("Could not download %s: %s", leaf, docker.UserMessage(err)), err: true})
 			})
 			return
 		}
 		defer func() { _ = rc.Close() }()
-		written, saveErr := extractFirstRegularFile(rc, dst)
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		written, saveErr := extractFirstRegularFile(task.ctx, rc, dst)
+		task.post(func() {
 			if saveErr != nil {
-				a.notice.Set(notice{text: "Could not save " + leaf + ": " + saveErr.Error(), err: true})
+				a.notice.Set(notice{text: a.trf("Could not save %s: %s", leaf, saveErr), err: true})
 			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Downloaded %s (%s) to %s.", leaf, formatBytes(written), dst)})
+				a.notice.Set(notice{text: a.trf("Downloaded %s (%s) to %s.", leaf, formatBytes(written), dst)})
 			}
 		})
 	})
@@ -491,107 +484,99 @@ func (a *App) resourceFilesView(keyPrefix string, f *resourceFilesState, emptyTi
 			feedback.EmptyState("folder-open", emptyTitle, emptyBody, emptyAction, onEmptyAction)
 			return
 		}
-		cur := f.RelPath.Get()
-		state := f.State.Get()
-		errMsg := f.Err.Get()
-		entries := f.Entries.Get()
-		expanded := f.Expanded.Get()
-		children := f.Children.Get()
-		loadingDirs := f.LoadingDirs.Get()
-		filterQ := f.Filter.Get()
-		sel := f.Selected.Get()
-		prevLoad := f.PreviewLoad.Get()
-		prevErr := f.PreviewErr.Get()
-		prevNote := f.PreviewNote.Get()
-		prevText := f.Preview.Get()
+		a.fileToolbar(keyPrefix, "Files", f.RelPath, f.Filter, f.State, func(dir string) { a.loadResourceFiles(f, dir) }, nil)
+		ui.Dynamic(func() {
+			cur := f.RelPath.Get()
+			state := f.State.Get()
+			errMsg := f.Err.Get()
+			entries := f.Entries.Get()
+			expanded := f.Expanded.Get()
+			children := f.Children.Get()
+			loadingDirs := f.LoadingDirs.Get()
+			filterQ := f.Filter.Get()
+			sel := f.Selected.Get()
+			prevLoad := f.PreviewLoad.Get()
+			prevErr := f.PreviewErr.Get()
+			prevNote := f.PreviewNote.Get()
+			prevText := f.Preview.Get()
 
-		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-			a.sectionHeading("Files", "folder-open")
-			fileTreeBreadcrumb(keyPrefix, cur, func(dir string) { a.loadResourceFiles(f, dir) })
-			input.SearchInput(f.Filter, input.SearchInputOptions{Placeholder: tr(lang, "Filter files")}).Key(keyPrefix+"-filter").Style(s.Width(160), s.MinWidth(100))
-			button.IconLabel(tr(lang, "Root"), "folder", func() { a.loadResourceFiles(f, "/") }).Key(keyPrefix+"-root").Style(s.Height(26), s.Padding(2, 8))
-			button.IconLabel(tr(lang, "Up"), "arrow-up", func() {
-				c := cleanContainerPath(f.RelPath.Peek())
-				if c != "/" {
-					a.loadResourceFiles(f, path.Dir(c))
-				}
-			}).Key(keyPrefix+"-up").Disabled(func() bool { return cleanContainerPath(f.RelPath.Get()) == "/" }).Style(s.Height(26), s.Padding(2, 8))
-			button.RefreshButton(tr(lang, "Refresh files"), func() bool { return f.State.Get() == LoadLoading }, func() { a.loadResourceFiles(f, f.RelPath.Peek()) }).Key(keyPrefix+"-refresh").Style(s.Height(26), s.Padding(2, 8))
-		})
-
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Gap(10)).Children(func() {
-			// Left pane: expandable Finder-style file tree.
-			layout.Panel(func() {
-				switch state {
-				case LoadIdle, LoadLoading:
-					ui.Text(tr(lang, "Loading files…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-					return
-				case LoadError:
-					ui.Text(errMsg).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
-					button.Solid(tr(lang, "Retry"), func() { a.loadResourceFiles(f, f.RelPath.Peek()) })
-					return
-				}
-				if len(entries) == 0 {
-					ui.Text(tr(lang, "This directory is empty.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-					return
-				}
-				rows := flattenFileTree(cur, entries, expanded, children, loadingDirs, filterQ)
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 8, 4, 8), s.NoShrink(true), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
-					typography.Caption(tr(lang, "Name")).Style(s.Grow(1), s.Basis(0), s.FontWeight(600))
-					typography.Caption(tr(lang, "Date Modified")).Style(s.Width(112), s.NoShrink(true), s.FontWeight(600))
-					typography.Caption(tr(lang, "Size")).Style(s.Width(62), s.NoShrink(true), s.TextAlign(s.End), s.FontWeight(600))
-					typography.Caption(tr(lang, "Kind")).Style(s.Width(50), s.NoShrink(true), s.FontWeight(600))
-				})
-				if len(rows) == 0 {
-					ui.Text(tr(lang, "No files match the filter.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.Padding(8))
-					return
-				}
-				ui.List(rows, func(r fileTreeRow) string { return r.FullPath }, func(r fileTreeRow, _ ui.ListRow) {
-					renderFileTreeRow(
-						keyPrefix+"-entry",
-						lang,
-						r,
-						sel,
-						false,
-						func(dir string) { a.toggleResourceTreeDir(f, dir) },
-						func(dir string) { a.loadResourceFiles(f, dir) },
-						func(file string) { a.previewResourceFile(f, file) },
-					)
-				}).Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Label("Resource files")
-			}).Style(s.Grow(3), s.Basis(0), s.MinWidth(280), s.Height(s.Fill), s.Padding(8, 10), s.Gap(4))
-
-			// Right pane: line-numbered file preview.
-			layout.Panel(func() {
-				if sel == "" {
-					ui.Text(tr(lang, "Select a file to preview its contents.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-					return
-				}
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.NoShrink(true), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
-					typography.Caption(sel).Style(s.Font("monospace"), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(sel)
-					if cid != "" {
-						button.IconLabel(tr(lang, "Download"), "download", func() { a.downloadResourceFile(f, sel) }).Key(keyPrefix+"-download").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-					}
-					if prevLoad == LoadLoaded && prevNote == "" {
-						button.CopyButton(tr(lang, "Copy"), prevText, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-					}
-				})
-				switch prevLoad {
-				case LoadLoading:
-					ui.Text(tr(lang, "Loading file…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-				case LoadError:
-					ui.Text(prevErr).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
-				case LoadLoaded:
-					if prevNote != "" {
-						ui.Text(prevNote).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
+			leftPane := func() {
+				layout.Panel(func() {
+					switch state {
+					case LoadIdle, LoadLoading:
+						ui.Text(tr(lang, "Loading files…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+						return
+					case LoadError:
+						ui.Text(tr(lang, errMsg)).Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
+						button.Solid(tr(lang, "Retry"), func() { a.loadResourceFiles(f, f.RelPath.Peek()) })
 						return
 					}
-					if prevText == "" {
-						ui.Text(tr(lang, "(empty file)")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					if len(entries) == 0 {
+						ui.Text(tr(lang, "This directory is empty.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
 						return
 					}
-					renderCodePreview(prevText)
-				}
-			}).Style(s.Grow(2), s.Basis(0), s.MinWidth(220), s.Height(s.Fill), s.Padding(8, 10), s.Gap(6))
+					rows := flattenFileTree(cur, entries, expanded, children, loadingDirs, filterQ)
+					wide := fileTreeHeader(lang)
+					if len(rows) == 0 {
+						ui.Text(tr(lang, "No files match the filter.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.Padding(8))
+						return
+					}
+					ui.List(rows, func(r fileTreeRow) string { return r.FullPath }, func(r fileTreeRow, _ ui.ListRow) {
+						renderFileTreeRow(
+							keyPrefix+"-entry",
+							lang,
+							r,
+							sel,
+							false, wide,
+							func(dir string) { a.toggleResourceTreeDir(f, dir) },
+							func(dir string) { a.loadResourceFiles(f, dir) },
+							func(file string) { a.previewResourceFile(f, file) },
+						)
+					}).Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Label("Resource files")
+				}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 10), s.Gap(4))
+			}
+
+			rightPane := func() {
+				layout.Panel(func() {
+					if sel == "" {
+						ui.Text(tr(lang, "Select a file to preview its contents.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+						return
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.NoShrink(true), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+						typography.Caption(sel).Selectable().Style(s.Font("monospace"), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(sel)
+						if cid != "" {
+							button.IconButton(tr(lang, "Download"), "download", func() { a.downloadResourceFile(f, sel) }).Key(keyPrefix + "-download").Tooltip(tr(lang, "Download")).Style(s.Size(25))
+						}
+						if prevLoad == LoadLoaded && prevNote == "" {
+							button.CopyButton(tr(lang, "Copy"), prevText, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+						}
+					})
+					switch prevLoad {
+					case LoadLoading:
+						ui.Text(tr(lang, "Loading file…")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+					case LoadError:
+						ui.Text(trPreviewError(lang, prevErr)).Selectable().Style(s.FontSize(12.5), s.TextColor(s.Palette.Danger), s.LineHeight(1.35))
+					case LoadLoaded:
+						if prevNote != "" {
+							ui.Text(trPreviewNote(lang, prevNote)).Selectable().Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.35))
+							return
+						}
+						if prevText == "" {
+							ui.Text(tr(lang, "(empty file)")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+							return
+						}
+						renderCodePreview(prevText)
+					}
+				}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 10), s.Gap(6))
+			}
+
+			ui.SplitPercent(a.filePreviewPercent, leftPane, rightPane).
+				Second().
+				Gap(10).
+				Handle(10).
+				Limits(ui.SplitLimits{FirstMin: 260, SecondMin: 200}).
+				Reset(40).
+				Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0))
 		})
 	})
 }

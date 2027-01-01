@@ -115,7 +115,7 @@ func TestDetailShowsInspectSummaryAndLogs(t *testing.T) {
 		"Back", "web", "Inspect", "ID",
 		"c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"Image", "nginx:latest", "Created", "2026-01-02 03:04:05 UTC",
-		"State", "running (running)", "Uptime", "Ports", "8080->80/tcp",
+		"State", "running", "Uptime", "Ports", "8080->80/tcp",
 		"Environment", "3 variables", "Mounts", "volume webdata → /data",
 		"Overview", "Logs", "Stats", "Shell",
 	} {

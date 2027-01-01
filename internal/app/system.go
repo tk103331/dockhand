@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
-	"github.com/ELY-Open-Source/CrychicUI/data"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
@@ -77,6 +76,7 @@ func (a *App) askPruneStorage() {
 		Title:       "Reclaim unused Docker storage?",
 		Body:        "Prunes unused build cache, stopped containers, dangling images, and unused networks. Volumes are kept.",
 		Buttons:     []string{"Cancel", "Reclaim"},
+		DaemonWide:  true,
 		Destructive: true,
 		OnConfirm:   a.pruneStorage,
 	})
@@ -89,7 +89,7 @@ func (a *App) pruneStorage() {
 		return
 	}
 	if a.engine == nil {
-		a.notice.Set(notice{text: "Docker is not configured: no engine is available.", err: true})
+		a.notice.Set(notice{text: a.tr("Docker is not configured: no engine is available."), err: true})
 		return
 	}
 	a.storagePruning.Set(true)
@@ -98,53 +98,50 @@ func (a *App) pruneStorage() {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		var freed uint64
 		var ctrs, imgs, nets int
 
 		if res, err := engine.PruneBuildCache(ctx); err != nil {
-			a.finishStoragePrune(0, 0, 0, 0, err)
+			a.finishStoragePrune(task, 0, 0, 0, 0, err)
 			return
 		} else {
 			freed += res.Reclaimed
 		}
 		if res, err := engine.PruneContainers(ctx); err != nil {
-			a.finishStoragePrune(freed, 0, 0, 0, err)
+			a.finishStoragePrune(task, freed, 0, 0, 0, err)
 			return
 		} else {
 			freed += res.Reclaimed
 			ctrs = res.Deleted
 		}
 		if res, err := engine.PruneImages(ctx); err != nil {
-			a.finishStoragePrune(freed, ctrs, 0, 0, err)
+			a.finishStoragePrune(task, freed, ctrs, 0, 0, err)
 			return
 		} else {
 			freed += res.Reclaimed
 			imgs = res.Deleted
 		}
 		if res, err := engine.PruneNetworks(ctx); err != nil {
-			a.finishStoragePrune(freed, ctrs, imgs, 0, err)
+			a.finishStoragePrune(task, freed, ctrs, imgs, 0, err)
 			return
 		} else {
 			nets = res.Deleted
 		}
-		a.finishStoragePrune(freed, ctrs, imgs, nets, nil)
+		a.finishStoragePrune(task, freed, ctrs, imgs, nets, nil)
 	})
 }
 
-func (a *App) finishStoragePrune(freed uint64, ctrs, imgs, nets int, err error) {
-	a.post(func() {
-		if a.closed {
-			return
-		}
+func (a *App) finishStoragePrune(task daemonTask, freed uint64, ctrs, imgs, nets int, err error) {
+	task.post(func() {
 		a.storagePruning.Set(false)
 		if err != nil {
 			a.noteDaemonError(err)
-			a.notice.Set(notice{text: "Could not reclaim storage: " + docker.UserMessage(err), err: true})
+			a.notice.Set(notice{text: a.trf("Could not reclaim storage: %s", docker.UserMessage(err)), err: true})
 		} else if freed == 0 && ctrs == 0 && imgs == 0 && nets == 0 {
-			a.notice.Set(notice{text: "Nothing unused to reclaim."})
+			a.notice.Set(notice{text: a.tr("Nothing unused to reclaim.")})
 		} else {
 			a.notice.Set(notice{
 				text: fmt.Sprintf("Reclaimed %s (removed %s, %s, %s).",
@@ -161,7 +158,7 @@ func (a *App) finishStoragePrune(freed uint64, ctrs, imgs, nets int, err error) 
 // storageView draws daemon system information, disk usage breakdown, and space reclamation.
 func (a *App) storageView() {
 	lang := a.lang.Peek()
-	a.listToolbar("Storage", nil, a.storageState, a.RefreshStorage, func() {
+	a.listToolbar("System", "hard-drive", nil, a.storageState, a.RefreshStorage, nil, func() {
 		button.LoadingButton(tr(lang, "Reclaim space"), a.storagePruning, a.askPruneStorage).
 			Key("storage-prune").
 			Disabled(func() bool { return a.storagePruning.Get() || a.storageState.Get() != LoadLoaded })
@@ -189,13 +186,15 @@ func (a *App) storageContent() {
 
 	type duRow struct {
 		name   string
+		page   Page
+		color  s.Color
 		bucket docker.DiskUsageBucket
 	}
 	rows := []duRow{
-		{name: "Images", bucket: du.Images},
-		{name: "Containers", bucket: du.Containers},
-		{name: "Volumes", bucket: du.Volumes},
-		{name: "Build cache", bucket: du.BuildCache},
+		{name: "Images", page: pageImages, color: s.Palette.Accent, bucket: du.Images},
+		{name: "Containers", page: pageContainers, color: s.Palette.Success, bucket: du.Containers},
+		{name: "Volumes", page: pageVolumes, color: s.Palette.Warning, bucket: du.Volumes},
+		{name: "Build cache", page: pageBuilds, color: s.Palette.TextMuted, bucket: du.BuildCache},
 	}
 
 	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
@@ -211,20 +210,33 @@ func (a *App) storageContent() {
 					}
 					typography.Caption(summary).Style(s.SingleLine(true))
 				})
+				if total := du.TotalSize(); total > 0 {
+					ui.Row().Style(s.Width(s.Fill), s.Height(7), s.Radius(4), s.Overflow(s.Clip), s.Background(s.Palette.Border)).Children(func() {
+						for _, row := range rows {
+							if row.bucket.TotalSize <= 0 {
+								continue
+							}
+
+							pct := float32(row.bucket.TotalSize) * 100 / float32(total)
+							ui.Box().Style(s.Width(s.Percent(pct)), s.Height(s.Fill), s.Background(row.color)).Tooltip(fmt.Sprintf("%s · %s · %.1f%%", tr(lang, row.name), formatBytes(row.bucket.TotalSize), pct))
+						}
+					})
+				}
 				activeColTitle := "Active"
 				if lang == langZH {
 					activeColTitle = "活跃"
 				}
 				cols := []ui.TableColumn{
-					{Title: tr(lang, "Resource"), MinWidth: 120},
+					{Title: tr(lang, "Resource"), MinWidth: 112},
 					{Title: tr(lang, "Total"), Width: 72, Align: s.End},
 					{Title: activeColTitle, Width: 72, Align: s.End},
 					{Title: tr(lang, "Size"), Width: 100, Align: s.End},
 					{Title: tr(lang, "Reclaimable"), Width: 112, Align: s.End},
 				}
-				data.DataTable("Disk usage", rows, func(r duRow) string { return r.name }, cols, func(r duRow, col int) {
+				appTable("Disk usage", nil, rows, func(r duRow) string { return r.name }, cols, func(r duRow, col int) {
 					switch col {
 					case 0:
+						ui.Box().Style(s.Size(7), s.Radius(2), s.Background(r.color), s.NoShrink(true))
 						ui.Text(tr(lang, r.name)).Style(s.FontSize(12.5), s.FontWeight(550), s.SingleLine(true))
 					case 1:
 						ui.Text(fmt.Sprintf("%d", r.bucket.TotalCount)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -235,7 +247,7 @@ func (a *App) storageContent() {
 					case 4:
 						ui.Text(formatBytes(r.bucket.Reclaimable)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					}
-				}, data.DataTableOptions[string]{}).Style(s.Height(188), s.NoShrink(true))
+				}, nil, a.activeStorageRow, func(r duRow) { a.navigate(r.page) }).Style(s.Height(188), s.NoShrink(true))
 			}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(8))
 
 			// Daemon & host system info panel.

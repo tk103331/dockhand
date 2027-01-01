@@ -34,7 +34,7 @@ func TestSearchFocusAcrossResizeAndClear(t *testing.T) {
 	}
 	tt.Type("web")
 	tt.Frame()
-	click(t, tt, "Clear search")
+	click(t, tt, "Clear")
 	if a.containerFilter.Get() != "" || !tt.HasText("db") {
 		t.Fatal("clear button did not restore both rows")
 	}

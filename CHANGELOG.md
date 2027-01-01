@@ -4,6 +4,45 @@ All notable changes to Dockhand are documented in this file. The section of
 the current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.4.0
+
+### Highlights
+
+- **Desktop workflow polish**:
+  - **Custom native title bar**: 40px custom-drawn title bar with macOS
+    traffic-light inset, draggable region, compact window controls on other
+    platforms, and existing global shortcuts preserved.
+  - **Sticky, resilient lists**: auto-refresh keeps each resource list's scroll
+    position, filter changes reset to the top, sidebar counts update across
+    all resources, and tables gained row-selection highlights and icon-only
+    row actions with tooltips.
+  - **Keyboard & detail navigation**: `Cmd/Ctrl+F` focuses the active list,
+    log, or file filter and selects its text; row activation and detail jumps
+    rebind cleanly and stop previous background activity.
+- **Compose detail experience**:
+  - Dedicated Compose project detail page with Overview, aggregated Stack
+    Logs, and interactive Shell tabs, service switching, project-wide
+    start/stop/restart actions, and clickable Compose badges/hide-to-show
+    toggles on the Containers list.
+  - Compose naming stays consistent in both languages, and redesigned
+    Network/Volume detail cards present clearer metadata and actions.
+- **Reliable batch & daemon operations**:
+  - Batch actions now report partial failures with per-item details in an
+    **Operation details** dialog (with copy support) and keep only failed
+    items selected for retry.
+  - Switching Docker daemons discards results from in-flight batch, network,
+    and Docker Hub search tasks, resets pending states and selections, and
+    prevents stale work from reaching the new connection.
+  - File/log/image exports are atomic: cancellation or transfer failure
+    leaves existing destination files untouched and cleans up temporary files.
+- **Consistent localization (English / 简体中文)**:
+  - Action/error notices, inline dialog validation, preview hints, pending
+    progress labels, error panels, and native file-dialog titles now render in
+    the active language; `Volumes` uses `存储卷`, and the Storage menu is
+    named `System` / `系统`.
+- **Branding refresh**: updated app icon, logo, and mark assets across
+  documentation and packaged builds.
+
 ## 0.3.0
 
 ### Highlights

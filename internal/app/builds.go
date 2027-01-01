@@ -8,9 +8,7 @@ import (
 	"time"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
-	"github.com/ELY-Open-Source/CrychicUI/data"
 	"github.com/ELY-Open-Source/CrychicUI/display"
-	"github.com/ELY-Open-Source/CrychicUI/feedback"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
@@ -30,19 +28,31 @@ const (
 var buildFilterOptions = []string{buildFilterAll, buildFilterInUse, buildFilterUnused, buildFilterShared}
 
 // RefreshBuilds loads Docker build cache records from system disk usage.
-func (a *App) RefreshBuilds() {
+func (a *App) RefreshBuilds() { a.refreshBuilds(false) }
+
+func (a *App) refreshBuilds(quiet bool) {
+	if quiet && a.buildsBusy {
+		return
+	}
 	a.buildsSeq++
 	seq := a.buildsSeq
 	if a.engine == nil {
+		if quiet {
+			return
+		}
 		a.buildsState.Set(LoadError)
 		a.buildsErr.Set("Docker is not configured: no engine is available.")
 		a.buildsErrKind.Set(docker.KindUnavailable)
+		a.buildsBusy = false
 		a.invalidate()
 		return
 	}
-	a.buildsState.Set(LoadLoading)
-	a.buildsErr.Set("")
-	a.invalidate()
+	if !quiet {
+		a.buildsState.Set(LoadLoading)
+		a.buildsErr.Set("")
+		a.invalidate()
+	}
+	a.buildsBusy = true
 
 	engine := a.engine
 	timeout := a.timeout
@@ -54,7 +64,11 @@ func (a *App) RefreshBuilds() {
 			if a.closed || seq != a.buildsSeq {
 				return
 			}
+			a.buildsBusy = false
 			if err != nil {
+				if quiet && a.page.Get() != pageBuilds {
+					return
+				}
 				a.buildsState.Set(LoadError)
 				a.buildsErr.Set(docker.UserMessage(err))
 				a.buildsErrKind.Set(docker.KindOf(err))
@@ -114,6 +128,9 @@ func (a *App) sortedBuilds(rows []build.CacheRecord) []build.CacheRecord {
 	}
 	out := append([]build.CacheRecord(nil), rows...)
 	sort.SliceStable(out, func(i, j int) bool {
+		if ord.Descending {
+			i, j = j, i
+		}
 		var less bool
 		switch ord.Column {
 		case "desc":
@@ -129,9 +146,6 @@ func (a *App) sortedBuilds(rows []build.CacheRecord) []build.CacheRecord {
 		default:
 			return false
 		}
-		if ord.Descending {
-			return !less
-		}
 		return less
 	})
 	return out
@@ -145,6 +159,7 @@ func (a *App) askPruneBuilds() {
 		Title:       "Prune Docker build cache?",
 		Body:        "Removes unused build cache records to reclaim disk space. Existing images and containers are kept.",
 		Buttons:     []string{"Cancel", "Prune"},
+		DaemonWide:  true,
 		Destructive: true,
 		OnConfirm:   a.pruneBuilds,
 	})
@@ -155,7 +170,7 @@ func (a *App) pruneBuilds() {
 		return
 	}
 	if a.engine == nil {
-		a.notice.Set(notice{text: "Docker is not configured: no engine is available.", err: true})
+		a.notice.Set(notice{text: a.tr("Docker is not configured: no engine is available."), err: true})
 		return
 	}
 	a.pruningBuilds.Set(true)
@@ -164,22 +179,19 @@ func (a *App) pruneBuilds() {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		res, err := engine.PruneBuildCache(ctx)
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		task.post(func() {
 			a.pruningBuilds.Set(false)
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice.Set(notice{text: "Could not prune build cache: " + docker.UserMessage(err), err: true})
+				a.notice.Set(notice{text: a.trf("Could not prune build cache: %s", docker.UserMessage(err)), err: true})
 			} else if res.Deleted == 0 && res.Reclaimed == 0 {
-				a.notice.Set(notice{text: "No unused build cache to prune."})
+				a.notice.Set(notice{text: a.tr("No unused build cache to prune.")})
 			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Pruned %s, reclaimed %s.", plural(res.Deleted, "build record", "build records"), formatBytes(int64(res.Reclaimed)))})
+				a.notice.Set(notice{text: a.trf("Pruned %s, reclaimed %s.", trPlural(a.lang.Peek(), res.Deleted, "build record", "build records", "条构建记录"), formatBytes(int64(res.Reclaimed)))})
 			}
 			a.selectedBuildID.Set("")
 			a.RefreshBuilds()
@@ -190,13 +202,16 @@ func (a *App) pruneBuilds() {
 // buildsView renders the OrbStack-inspired Builds / Build Cache view.
 func (a *App) buildsView() {
 	lang := a.lang.Peek()
-	a.listToolbar("Builds", a.buildFilter, a.buildsState, a.RefreshBuilds, func() {
+	a.listToolbar("Builds", "hammer", a.buildFilter, a.buildsState, a.RefreshBuilds, func() {
 		translatedDropdown("Build status", buildFilterOptions, a.buildStatusFilter, lang, nil).
 			Key("builds-status-filter").
 			Style(s.Width(96), s.MinWidth(84), s.Height(30), s.Padding(2, 6))
+	}, func() {
 		button.LoadingButton(tr(lang, "Prune"), a.pruningBuilds, a.askPruneBuilds).
 			Key("builds-prune").
-			Disabled(func() bool { return a.pruningBuilds.Get() || a.buildsState.Get() != LoadLoaded })
+			Disabled(func() bool {
+				return a.pruningBuilds.Get() || a.buildsState.Get() != LoadLoaded || len(a.builds.Get()) == 0
+			})
 	})
 
 	ui.Dynamic(func() {
@@ -219,40 +234,35 @@ func (a *App) buildsTable() {
 	rows := a.sortedBuilds(a.filteredBuilds())
 	du := a.diskUsage.Get().BuildCache
 
-	var totalSize int64
-	if du.TotalSize > 0 {
-		totalSize = du.TotalSize
-	} else {
-		for _, r := range all {
+	filtered := a.buildFilter.Get() != "" || (a.buildStatusFilter.Get() != "" && a.buildStatusFilter.Get() != buildFilterAll)
+	totalSize := du.TotalSize
+	if filtered || totalSize <= 0 {
+		totalSize = 0
+		for _, r := range rows {
 			totalSize += r.Size
 		}
 	}
-	var caption string
-	if lang == langZH {
-		caption = fmt.Sprintf("%d 条构建记录 · 共 %s", len(all), formatBytes(totalSize))
-		if du.Reclaimable > 0 {
-			caption += fmt.Sprintf(" · 可回收 %s", formatBytes(du.Reclaimable))
-		}
-		if a.buildFilter.Get() != "" || (a.buildStatusFilter.Get() != "" && a.buildStatusFilter.Get() != buildFilterAll) {
+	caption := trPlural(lang, len(all), "build record", "build records", "条构建记录")
+	if filtered {
+		if lang == langZH {
 			caption = fmt.Sprintf("%d / %s", len(rows), caption)
-		}
-	} else {
-		caption = fmt.Sprintf("%s · %s total", plural(len(all), "build record", "build records"), formatBytes(totalSize))
-		if du.Reclaimable > 0 {
-			caption += fmt.Sprintf(" · %s reclaimable", formatBytes(du.Reclaimable))
-		}
-		if a.buildFilter.Get() != "" || (a.buildStatusFilter.Get() != "" && a.buildStatusFilter.Get() != buildFilterAll) {
+		} else {
 			caption = fmt.Sprintf("%d of %s", len(rows), caption)
 		}
+	}
+	caption += " " + trTotalSize(lang, totalSize)
+	// Docker reports reclaimable space for the entire cache, not individual matches.
+	if !filtered && du.Reclaimable > 0 {
+		caption += fmt.Sprintf(tr(lang, " · %s reclaimable"), formatBytes(du.Reclaimable))
 	}
 	typography.Caption(caption).Style(s.NoShrink(true))
 
 	if len(all) == 0 {
-		feedback.EmptyState("hammer", tr(lang, "No build cache records"), "BuildKit layers and image build steps will appear here.", "", nil)
+		listEmpty("hammer", tr(lang, "No build cache records"), tr(lang, "BuildKit layers and image build steps will appear here."), "", nil)
 		return
 	}
 	if len(rows) == 0 {
-		feedback.EmptyState("search", tr(lang, "No build records match the filter."), "", tr(lang, "Clear filter"), func() {
+		listEmpty("search", tr(lang, "No build records match the filter."), "", tr(lang, "Clear filter"), func() {
 			a.buildFilter.Set("")
 			a.buildStatusFilter.Set(buildFilterAll)
 		})
@@ -263,12 +273,12 @@ func (a *App) buildsTable() {
 	cols := []ui.TableColumn{
 		{Title: tr(lang, "Step / Description"), ID: "desc", MinWidth: 220, Sortable: true},
 		{Title: tr(lang, "Type"), ID: "type", Width: 112, Sortable: true},
-		{Title: tr(lang, "Status"), ID: "status", Width: 84},
+		{Title: tr(lang, "Status"), ID: "status", Width: 96},
 		{Title: tr(lang, "Size"), ID: "size", Width: 84, Align: s.End, Sortable: true},
 		{Title: tr(lang, "Used"), ID: "used", Width: 56, Align: s.End, Sortable: true},
 		{Title: tr(lang, "Created"), ID: "created", Width: 120, Sortable: true},
 	}
-	data.DataTable("Builds", rows, func(r build.CacheRecord) string { return r.ID }, cols, func(r build.CacheRecord, col int) {
+	appTable("Builds", a.listScroll[pageBuilds], rows, func(r build.CacheRecord) string { return r.ID }, cols, func(r build.CacheRecord, col int) {
 		rec := r
 		switch col {
 		case 0:
@@ -290,11 +300,11 @@ func (a *App) buildsTable() {
 		case 2:
 			switch {
 			case rec.InUse:
-				display.Badge(tr(lang, "In Use"), display.BadgeOptions{Variant: display.BadgeSuccess}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+				statusTag(tr(lang, "In Use"), display.BadgeSuccess)
 			case rec.Shared:
-				display.Badge(tr(lang, "Shared"), display.BadgeOptions{Variant: display.BadgeWarning}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+				statusTag(tr(lang, "Shared"), display.BadgeWarning)
 			default:
-				display.Badge(tr(lang, "Cached"), display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+				statusTag(tr(lang, "Cached"), display.BadgeNeutral)
 			}
 		case 3:
 			ui.Text(formatBytes(rec.Size)).Style(s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true))
@@ -304,7 +314,7 @@ func (a *App) buildsTable() {
 			rel := formatRelativeTime(rec.CreatedAt, now)
 			ui.Text(rel).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(formatTime(rec.CreatedAt))
 		}
-	}, data.DataTableOptions[string]{Sort: a.buildSort}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+	}, a.buildSort, a.selectedBuildID, nil, "used", "type").Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 
 	// Detail drawer below the table when a build record is selected.
 	ui.Dynamic(func() {
@@ -313,9 +323,9 @@ func (a *App) buildsTable() {
 			return
 		}
 		var found *build.CacheRecord
-		for i := range all {
-			if all[i].ID == selID {
-				found = &all[i]
+		for i := range rows {
+			if rows[i].ID == selID {
+				found = &rows[i]
 				break
 			}
 		}
@@ -332,20 +342,24 @@ func (a *App) buildsTable() {
 				}
 				button.Ghost(tr(lang, "Close"), func() { a.selectedBuildID.Set("") }).Key("build-detail-close").Style(s.Height(22), s.Padding(1, 8), s.FontSize(11.5))
 			})
-			inspectRow("ID", rec.ID, true)
-			inspectRow(tr(lang, "Type"), rec.Type, false)
-			inspectRow(tr(lang, "Size"), formatBytes(rec.Size), false)
-			inspectRow(tr(lang, "Usage"), fmt.Sprintf("%d", rec.UsageCount), false)
-			inspectRow(tr(lang, "Created"), formatTime(rec.CreatedAt), false)
-			if rec.LastUsedAt != nil && !rec.LastUsedAt.IsZero() {
-				inspectRow(tr(lang, "Last used"), formatTime(*rec.LastUsedAt), false)
-			}
-			if rec.Description != "" {
-				inspectRow(tr(lang, "Step"), rec.Description, true)
-			}
-			if len(rec.Parents) > 0 {
-				inspectRow(tr(lang, "Parents"), strings.Join(rec.Parents, ", "), true)
-			}
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(144)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					inspectRow("ID", rec.ID, true)
+					inspectRow(tr(lang, "Type"), rec.Type, false)
+					inspectRow(tr(lang, "Size"), formatBytes(rec.Size), false)
+					inspectRow(tr(lang, "Usage"), fmt.Sprintf("%d", rec.UsageCount), false)
+					inspectRow(tr(lang, "Created"), formatTime(rec.CreatedAt), false)
+					if rec.LastUsedAt != nil && !rec.LastUsedAt.IsZero() {
+						inspectRow(tr(lang, "Last used"), formatTime(*rec.LastUsedAt), false)
+					}
+					if rec.Description != "" {
+						inspectRow(tr(lang, "Step"), rec.Description, true)
+					}
+					if len(rec.Parents) > 0 {
+						inspectRow(tr(lang, "Parents"), strings.Join(rec.Parents, ", "), true)
+					}
+				})
+			})
 		}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(4))
 	})
 }

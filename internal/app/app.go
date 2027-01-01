@@ -52,6 +52,7 @@ type Page string
 const (
 	pageContainers    Page = "containers"
 	pageCompose       Page = "compose"
+	pageComposeDetail Page = "compose_detail"
 	pageDetail        Page = "detail"
 	pageImages        Page = "images"
 	pageImageDetail   Page = "image_detail"
@@ -99,13 +100,15 @@ type Confirm struct {
 	Body        string
 	Buttons     []string
 	Destructive bool
+	DaemonWide  bool // Docker applies this operation independently of the visible rows.
 	OnConfirm   func()
 }
 
 // notice is the outcome banner of the last action.
 type notice struct {
-	text string
-	err  bool
+	details string
+	text    string
+	err     bool
 }
 
 // detailState holds the open container and its tab state.
@@ -516,6 +519,8 @@ func newHubSearchState() hubSearchState {
 // bound elements update; plain fields are internal bookkeeping.
 type App struct {
 	engine           docker.Engine
+	daemonCtx        context.Context
+	cancelDaemon     context.CancelFunc
 	version          string
 	icon             []byte
 	logoBitmap       *ui.Bitmap
@@ -535,14 +540,16 @@ type App struct {
 	closed bool
 	host   *ui.Signal[string]
 
-	page *ui.Signal[Page]
+	page           *ui.Signal[Page]
+	detailRevision *ui.Signal[int]
 	// sidebarSel is the sidebar's selected value, kept in sync with page. The
 	// sidebar's items are string page values, so it needs its own string
 	// signal; pageDetail ("detail") matches no item, which is what lets a click
 	// on "Containers" navigate back from the detail view.
-	sidebarSel *ui.Signal[string]
-	confirm    *ui.Signal[*Confirm]
-	notice     *ui.Signal[notice]
+	sidebarSel    *ui.Signal[string]
+	confirm       *ui.Signal[*Confirm]
+	notice        *ui.Signal[notice]
+	noticeDetails *ui.Signal[*notice]
 
 	// Daemon connection state.
 	daemonState   *ui.Signal[DaemonState]
@@ -552,32 +559,35 @@ type App struct {
 	daemonSeq     int
 
 	// Containers state.
-	containers           *ui.Signal[[]container.Summary]
-	containersState      *ui.Signal[LoadState]
-	containersErr        *ui.Signal[string]
-	containersErrKind    *ui.Signal[docker.Kind]
-	containersSeq        int
-	containersBusy       bool
-	containerFilter      *ui.Signal[string]
-	containerStateFilter *ui.Signal[string] // "All", "Running", "Stopped"
-	containerSort        *ui.Signal[ui.SortOrder]
-	pending              *ui.Signal[map[string]string] // container ID -> action in flight
-	pruningContainers    *ui.Signal[bool]
-	selectedContainers   *ui.Signal[map[string]bool]
-	bulkBusy             *ui.Signal[bool]
-	rename               renameForm
-	renameGen            int
-	commit               commitForm
-	commitGen            int
-	update               updateForm
-	updateGen            int
-	endpointDlg          endpointForm
+	containers            *ui.Signal[[]container.Summary]
+	containersState       *ui.Signal[LoadState]
+	containersErr         *ui.Signal[string]
+	containersErrKind     *ui.Signal[docker.Kind]
+	containersSeq         int
+	containersBusy        bool
+	containerFilter       *ui.Signal[string]
+	containerStateFilter  *ui.Signal[string] // "All", "Running", "Stopped"
+	hideComposeContainers *ui.Signal[bool]
+	containerSort         *ui.Signal[ui.SortOrder]
+	pending               *ui.Signal[map[string]string] // container ID -> action in flight
+	pruningContainers     *ui.Signal[bool]
+	selectedContainers    *ui.Signal[map[string]bool]
+	bulkBusy              *ui.Signal[bool]
+	rename                renameForm
+	renameGen             int
+	commit                commitForm
+	commitGen             int
+	update                updateForm
+	updateGen             int
+	endpointDlg           endpointForm
 
 	// Compose projects state.
 	composeFilter    *ui.Signal[string]
 	composeCollapsed *ui.Signal[map[string]bool]
 	composePending   *ui.Signal[map[string]string] // project name -> action in flight
 	composeLogs      composeLogsState
+	composeDetail    composeDetailState
+	composeDetailGen int
 
 	// Images state.
 	images           *ui.Signal[[]image.Summary]
@@ -648,6 +658,7 @@ type App struct {
 	netDetail        networkDetailState
 	netConnectTarget *ui.Signal[string]
 	netConnectBusy   *ui.Signal[bool]
+	netConnectSeq    int
 
 	// Storage / System state.
 	systemInfo     *ui.Signal[system.Info]
@@ -670,6 +681,7 @@ type App struct {
 	// Events view state.
 	events          *ui.Signal[[]eventEntry] // newest first, at most maxEvents
 	eventsNextID    int
+	eventFilter     *ui.Signal[string]
 	eventsState     *ui.Signal[LoadState]
 	eventsErr       *ui.Signal[string]
 	eventsErrKind   *ui.Signal[docker.Kind]
@@ -693,10 +705,29 @@ type App struct {
 	create    createForm
 	createGen int // monotonically increasing; survives form resets so a stale create is dropped
 
+	// File preview split percentage (right preview pane share, 0..100).
+	filePreviewPercent *ui.Signal[float32]
+
+	listScroll map[Page]*ui.ScrollState
+
+	// Active/highlighted table rows (persist across auto-refreshes).
+	activeContainerRow *ui.Signal[string]
+	activeImageRow     *ui.Signal[string]
+	activeVolumeRow    *ui.Signal[string]
+	activeNetworkRow   *ui.Signal[string]
+	activeEventRow     *ui.Signal[int]
+	activeStorageRow   *ui.Signal[string]
+	activeTopRow       *ui.Signal[int]
+	activeDiffRow      *ui.Signal[string]
+
 	// Auto-refresh state.
 	autoRefresh     *ui.Signal[bool]
 	refreshInterval time.Duration
 	refreshCancel   context.CancelFunc
+	refreshTicks    int
+	volumesBusy     bool
+	networksBusy    bool
+	buildsBusy      bool
 	statsInterval   time.Duration
 }
 
@@ -726,125 +757,147 @@ func New(opts Options) *App {
 	if len(opts.Icon) > 0 {
 		logoBitmap, _ = ui.DecodeBitmapScaled(opts.Icon, 64)
 	}
+	listScroll := make(map[Page]*ui.ScrollState)
+	for _, page := range []Page{pageContainers, pageImages, pageVolumes, pageNetworks, pageBuilds, pageCompose} {
+		listScroll[page] = ui.NewScrollState()
+	}
+	daemonCtx, cancelDaemon := context.WithCancel(context.Background())
 	return &App{
-		engine:               opts.Engine,
-		version:              opts.Version,
-		icon:                 opts.Icon,
-		logoBitmap:           logoBitmap,
-		runtimeOS:            opts.RuntimeOS,
-		asyncFn:              opts.Async,
-		postFn:               opts.Post,
-		openExternalFn:       opts.OpenExternal,
-		saveDialogFn:         opts.SaveDialog,
-		openDialogFn:         opts.OpenDialog,
-		newEngineFn:          opts.NewEngine,
-		discoverEndptsFn:     opts.DiscoverEndpoints,
-		settingsPath:         opts.SettingsPath,
-		timeout:              timeout,
-		host:                 ui.NewSignal(initHost),
-		page:                 ui.NewSignal(pageContainers),
-		sidebarSel:           ui.NewSignal(string(pageContainers)),
-		confirm:              ui.NewSignal[*Confirm](nil),
-		notice:               ui.NewSignal(notice{}),
-		daemonState:          ui.NewSignal(DaemonConnecting),
-		daemonVersion:        ui.NewSignal(""),
-		daemonAPI:            ui.NewSignal(""),
-		daemonErr:            ui.NewSignal(""),
-		containers:           ui.NewSignalFunc([]container.Summary(nil), nil),
-		containersState:      ui.NewSignal(LoadIdle),
-		containersErr:        ui.NewSignal(""),
-		containersErrKind:    ui.NewSignal(docker.Kind("")),
-		containerFilter:      ui.NewSignal(""),
-		containerStateFilter: ui.NewSignal(containerFilterAll),
-		containerSort:        ui.NewSignal(ui.SortOrder{}),
-		pending:              ui.NewSignalFunc(map[string]string{}, nil),
-		pruningContainers:    ui.NewSignal(false),
-		selectedContainers:   ui.NewSignalFunc(map[string]bool{}, nil),
-		bulkBusy:             ui.NewSignal(false),
-		rename:               newRenameForm(),
-		commit:               newCommitForm(),
-		update:               newUpdateForm(),
-		endpointDlg:          newEndpointForm(),
-		composeFilter:        ui.NewSignal(""),
-		composeCollapsed:     ui.NewSignalFunc(map[string]bool{}, nil),
-		composePending:       ui.NewSignalFunc(map[string]string{}, nil),
-		composeLogs:          newComposeLogsState(),
-		images:               ui.NewSignalFunc([]image.Summary(nil), nil),
-		imagesState:          ui.NewSignal(LoadIdle),
-		imagesErr:            ui.NewSignal(""),
-		imagesErrKind:        ui.NewSignal(docker.Kind("")),
-		imageFilter:          ui.NewSignal(""),
-		imageUsageFilter:     ui.NewSignal(imgFilterAll),
-		imageSort:            ui.NewSignal(ui.SortOrder{}),
-		selectedImages:       ui.NewSignalFunc(map[string]bool{}, nil),
-		bulkImgBusy:          ui.NewSignal(false),
-		pendingImg:           ui.NewSignalFunc(map[string]string{}, nil),
-		pruning:              ui.NewSignal(false),
-		imgDetail:            newImageDetailState(),
-		hubSearch:            newHubSearchState(),
-		imgTag:               newImageTagForm(),
-		imgTransferBusy:      ui.NewSignal(false),
-		volumes:              ui.NewSignalFunc([]volume.Volume(nil), nil),
-		volumesState:         ui.NewSignal(LoadIdle),
-		volumesErr:           ui.NewSignal(""),
-		volumesErrKind:       ui.NewSignal(docker.Kind("")),
-		volumeFilter:         ui.NewSignal(""),
-		volumeUsageFilter:    ui.NewSignal(volFilterAll),
-		volumeSort:           ui.NewSignal(ui.SortOrder{}),
-		selectedVolumes:      ui.NewSignalFunc(map[string]bool{}, nil),
-		bulkVolBusy:          ui.NewSignal(false),
-		pendingVolumes:       ui.NewSignalFunc(map[string]string{}, nil),
-		pruningVolumes:       ui.NewSignal(false),
-		volCreate:            newVolumeCreateForm(),
-		volDetail:            newVolumeDetailState(),
-		builds:               ui.NewSignalFunc([]build.CacheRecord(nil), nil),
-		buildsState:          ui.NewSignal(LoadIdle),
-		buildsErr:            ui.NewSignal(""),
-		buildsErrKind:        ui.NewSignal(docker.Kind("")),
-		buildFilter:          ui.NewSignal(""),
-		buildStatusFilter:    ui.NewSignal(buildFilterAll),
-		buildSort:            ui.NewSignal(ui.SortOrder{}),
-		pruningBuilds:        ui.NewSignal(false),
-		selectedBuildID:      ui.NewSignal(""),
-		palette:              newPaletteState(),
-		networks:             ui.NewSignalFunc([]network.Summary(nil), nil),
-		networksState:        ui.NewSignal(LoadIdle),
-		networksErr:          ui.NewSignal(""),
-		networksErrKind:      ui.NewSignal(docker.Kind("")),
-		networkFilter:        ui.NewSignal(""),
-		networkSort:          ui.NewSignal(ui.SortOrder{}),
-		selectedNetworks:     ui.NewSignalFunc(map[string]bool{}, nil),
-		bulkNetBusy:          ui.NewSignal(false),
-		pendingNetworks:      ui.NewSignalFunc(map[string]string{}, nil),
-		pruningNetworks:      ui.NewSignal(false),
-		netCreate:            newNetworkCreateForm(),
-		netDetail:            newNetworkDetailState(),
-		netConnectTarget:     ui.NewSignal(""),
-		netConnectBusy:       ui.NewSignal(false),
-		systemInfo:           ui.NewSignalFunc(system.Info{}, nil),
-		diskUsage:            ui.NewSignalFunc(docker.DiskUsageSummary{}, nil),
-		storageState:         ui.NewSignal(LoadIdle),
-		storageErr:           ui.NewSignal(""),
-		storageErrKind:       ui.NewSignal(docker.Kind("")),
-		storagePruning:       ui.NewSignal(false),
-		themeSource:          ui.NewSignal(initTheme),
-		lang:                 ui.NewSignal(initLang),
-		detail:               newDetailState(),
-		events:               ui.NewSignalFunc([]eventEntry(nil), nil),
-		eventsState:          ui.NewSignal(LoadIdle),
-		eventsErr:            ui.NewSignal(""),
-		eventsErrKind:        ui.NewSignal(docker.Kind("")),
-		eventsPaused:         ui.NewSignal(false),
-		eventsStreaming:      ui.NewSignal(false),
-		pullDlgOpen:          ui.NewSignal(false),
-		pullRef:              ui.NewSignal(""),
-		pullActiveRef:        ui.NewSignal(""),
-		pullRunning:          ui.NewSignal(false),
-		pullProgress:         ui.NewSignal(-1.0),
-		pullStatus:           ui.NewSignalFunc([]string(nil), nil),
-		pullErr:              ui.NewSignal(""),
-		create:               newCreateForm(),
-		autoRefresh:          ui.NewSignal(initAutoRefresh),
+		listScroll:            listScroll,
+		daemonCtx:             daemonCtx,
+		cancelDaemon:          cancelDaemon,
+		engine:                opts.Engine,
+		version:               opts.Version,
+		icon:                  opts.Icon,
+		logoBitmap:            logoBitmap,
+		runtimeOS:             opts.RuntimeOS,
+		asyncFn:               opts.Async,
+		postFn:                opts.Post,
+		openExternalFn:        opts.OpenExternal,
+		saveDialogFn:          opts.SaveDialog,
+		openDialogFn:          opts.OpenDialog,
+		newEngineFn:           opts.NewEngine,
+		discoverEndptsFn:      opts.DiscoverEndpoints,
+		settingsPath:          opts.SettingsPath,
+		timeout:               timeout,
+		host:                  ui.NewSignal(initHost),
+		page:                  ui.NewSignal(pageContainers),
+		detailRevision:        ui.NewSignal(0),
+		sidebarSel:            ui.NewSignal(string(pageContainers)),
+		confirm:               ui.NewSignal[*Confirm](nil),
+		notice:                ui.NewSignal(notice{}),
+		noticeDetails:         ui.NewSignal[*notice](nil),
+		daemonState:           ui.NewSignal(DaemonConnecting),
+		daemonVersion:         ui.NewSignal(""),
+		daemonAPI:             ui.NewSignal(""),
+		daemonErr:             ui.NewSignal(""),
+		containers:            ui.NewSignalFunc([]container.Summary(nil), nil),
+		containersState:       ui.NewSignal(LoadIdle),
+		containersErr:         ui.NewSignal(""),
+		containersErrKind:     ui.NewSignal(docker.Kind("")),
+		containerFilter:       ui.NewSignal(""),
+		containerStateFilter:  ui.NewSignal(containerFilterAll),
+		hideComposeContainers: ui.NewSignal(false),
+		containerSort:         ui.NewSignal(ui.SortOrder{}),
+		pending:               ui.NewSignalFunc(map[string]string{}, nil),
+		pruningContainers:     ui.NewSignal(false),
+		selectedContainers:    ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkBusy:              ui.NewSignal(false),
+		rename:                newRenameForm(),
+		commit:                newCommitForm(),
+		update:                newUpdateForm(),
+		endpointDlg:           newEndpointForm(),
+		composeFilter:         ui.NewSignal(""),
+		composeCollapsed:      ui.NewSignalFunc(map[string]bool{}, nil),
+		composePending:        ui.NewSignalFunc(map[string]string{}, nil),
+		composeLogs:           newComposeLogsState(),
+		composeDetail:         newComposeDetailState(),
+		images:                ui.NewSignalFunc([]image.Summary(nil), nil),
+		imagesState:           ui.NewSignal(LoadIdle),
+		imagesErr:             ui.NewSignal(""),
+		imagesErrKind:         ui.NewSignal(docker.Kind("")),
+		imageFilter:           ui.NewSignal(""),
+		imageUsageFilter:      ui.NewSignal(imgFilterAll),
+		imageSort:             ui.NewSignal(ui.SortOrder{}),
+		selectedImages:        ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkImgBusy:           ui.NewSignal(false),
+		pendingImg:            ui.NewSignalFunc(map[string]string{}, nil),
+		pruning:               ui.NewSignal(false),
+		imgDetail:             newImageDetailState(),
+		hubSearch:             newHubSearchState(),
+		imgTag:                newImageTagForm(),
+		imgTransferBusy:       ui.NewSignal(false),
+		volumes:               ui.NewSignalFunc([]volume.Volume(nil), nil),
+		volumesState:          ui.NewSignal(LoadIdle),
+		volumesErr:            ui.NewSignal(""),
+		volumesErrKind:        ui.NewSignal(docker.Kind("")),
+		volumeFilter:          ui.NewSignal(""),
+		volumeUsageFilter:     ui.NewSignal(volFilterAll),
+		volumeSort:            ui.NewSignal(ui.SortOrder{}),
+		selectedVolumes:       ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkVolBusy:           ui.NewSignal(false),
+		pendingVolumes:        ui.NewSignalFunc(map[string]string{}, nil),
+		pruningVolumes:        ui.NewSignal(false),
+		volCreate:             newVolumeCreateForm(),
+		volDetail:             newVolumeDetailState(),
+		builds:                ui.NewSignalFunc([]build.CacheRecord(nil), nil),
+		buildsState:           ui.NewSignal(LoadIdle),
+		buildsErr:             ui.NewSignal(""),
+		buildsErrKind:         ui.NewSignal(docker.Kind("")),
+		buildFilter:           ui.NewSignal(""),
+		buildStatusFilter:     ui.NewSignal(buildFilterAll),
+		buildSort:             ui.NewSignal(ui.SortOrder{}),
+		pruningBuilds:         ui.NewSignal(false),
+		selectedBuildID:       ui.NewSignal(""),
+		palette:               newPaletteState(),
+		networks:              ui.NewSignalFunc([]network.Summary(nil), nil),
+		networksState:         ui.NewSignal(LoadIdle),
+		networksErr:           ui.NewSignal(""),
+		networksErrKind:       ui.NewSignal(docker.Kind("")),
+		networkFilter:         ui.NewSignal(""),
+		networkSort:           ui.NewSignal(ui.SortOrder{Column: "name"}),
+		selectedNetworks:      ui.NewSignalFunc(map[string]bool{}, nil),
+		bulkNetBusy:           ui.NewSignal(false),
+		pendingNetworks:       ui.NewSignalFunc(map[string]string{}, nil),
+		pruningNetworks:       ui.NewSignal(false),
+		netCreate:             newNetworkCreateForm(),
+		netDetail:             newNetworkDetailState(),
+		netConnectTarget:      ui.NewSignal(""),
+		netConnectBusy:        ui.NewSignal(false),
+		systemInfo:            ui.NewSignalFunc(system.Info{}, nil),
+		diskUsage:             ui.NewSignalFunc(docker.DiskUsageSummary{}, nil),
+		storageState:          ui.NewSignal(LoadIdle),
+		storageErr:            ui.NewSignal(""),
+		storageErrKind:        ui.NewSignal(docker.Kind("")),
+		storagePruning:        ui.NewSignal(false),
+		themeSource:           ui.NewSignal(initTheme),
+		lang:                  ui.NewSignal(initLang),
+		detail:                newDetailState(),
+		events:                ui.NewSignalFunc([]eventEntry(nil), nil),
+		eventFilter:           ui.NewSignal(""),
+		eventsState:           ui.NewSignal(LoadIdle),
+		eventsErr:             ui.NewSignal(""),
+		eventsErrKind:         ui.NewSignal(docker.Kind("")),
+		eventsPaused:          ui.NewSignal(false),
+		eventsStreaming:       ui.NewSignal(false),
+		pullDlgOpen:           ui.NewSignal(false),
+		pullRef:               ui.NewSignal(""),
+		pullActiveRef:         ui.NewSignal(""),
+		pullRunning:           ui.NewSignal(false),
+		pullProgress:          ui.NewSignal(-1.0),
+		pullStatus:            ui.NewSignalFunc([]string(nil), nil),
+		pullErr:               ui.NewSignal(""),
+		create:                newCreateForm(),
+		filePreviewPercent:    ui.NewSignal(float32(40)),
+		activeContainerRow:    ui.NewSignal(""),
+		activeImageRow:        ui.NewSignal(""),
+		activeVolumeRow:       ui.NewSignal(""),
+		activeNetworkRow:      ui.NewSignal(""),
+		activeEventRow:        ui.NewSignal(0),
+		activeStorageRow:      ui.NewSignal(""),
+		activeTopRow:          ui.NewSignal(-1),
+		activeDiffRow:         ui.NewSignal(""),
+		autoRefresh:           ui.NewSignal(initAutoRefresh),
 	}
 }
 
@@ -900,18 +953,30 @@ func (a *App) Networks() []network.Summary { return a.networks.Get() }
 // Page returns the view currently shown.
 func (a *App) Page() Page { return a.page.Get() }
 
+// titleBarHeight is the height of Dockhand's custom-drawn title bar in DIPs.
+// On macOS the traffic lights center within it; on Windows the native caption
+// buttons fill it; on Linux GTK centers its window controls within it.
+const titleBarHeight = 40
+
+// windowOptions returns the WindowOptions used to create the main window.
+func (a *App) windowOptions() mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:          "Dockhand",
+		Width:          1160,
+		Height:         740,
+		MinWidth:       760,
+		MinHeight:      520,
+		TitleBarStyle:  mygo.TitleBarHiddenInset,
+		TitleBarHeight: titleBarHeight,
+		StateKey:       "main",
+		Content:        ui.View(a.view),
+	}
+}
+
 // OpenWindow opens the main window and starts loading the daemon status and
 // the container list. Call it from mygo.App.WhenReady on the UI thread.
 func (a *App) OpenWindow() {
-	a.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:     "Dockhand",
-		Width:     1160,
-		Height:    740,
-		MinWidth:  760,
-		MinHeight: 520,
-		StateKey:  "main",
-		Content:   ui.View(a.view),
-	})
+	a.win = mygo.NewWindow(a.windowOptions())
 	a.win.OnClosed(a.markClosed)
 	if len(a.icon) > 0 {
 		if a.runtimeOS == "darwin" {
@@ -926,6 +991,7 @@ func (a *App) OpenWindow() {
 	a.setupTray()
 	a.RefreshStatus()
 	a.RefreshContainers()
+	a.refreshSidebarCounts(true)
 	a.startAutoRefresh()
 }
 
@@ -1003,12 +1069,12 @@ func (a *App) refreshContainers(quiet bool) {
 		a.invalidate()
 		return
 	}
-	if !quiet || a.containersState.Get() != LoadLoaded {
+	if !quiet {
 		a.containersState.Set(LoadLoading)
+		a.containersErr.Set("")
+		a.invalidate()
 	}
-	a.containersErr.Set("")
 	a.containersBusy = true
-	a.invalidate()
 
 	engine := a.engine
 	timeout := a.timeout
@@ -1022,6 +1088,9 @@ func (a *App) refreshContainers(quiet bool) {
 			}
 			a.containersBusy = false
 			if err != nil {
+				if quiet && a.page.Get() != pageContainers && a.page.Get() != pageCompose && a.page.Get() != pageComposeDetail {
+					return
+				}
 				a.containers.Set(nil)
 				a.containersState.Set(LoadError)
 				a.containersErr.Set(docker.UserMessage(err))
@@ -1030,6 +1099,12 @@ func (a *App) refreshContainers(quiet bool) {
 				return
 			}
 			a.containers.Set(items)
+			switch a.page.Peek() {
+			case pageVolumeDetail:
+				a.refreshVolumeFiles(false)
+			case pageImageDetail:
+				a.syncImageFiles(false)
+			}
 			a.containersState.Set(LoadLoaded)
 			a.containersErr.Set("")
 			a.containersErrKind.Set(docker.Kind(""))
@@ -1059,12 +1134,12 @@ func (a *App) refreshImages(quiet bool) {
 		a.invalidate()
 		return
 	}
-	if !quiet || a.imagesState.Get() != LoadLoaded {
+	if !quiet {
 		a.imagesState.Set(LoadLoading)
+		a.imagesErr.Set("")
+		a.invalidate()
 	}
-	a.imagesErr.Set("")
 	a.imagesBusy = true
-	a.invalidate()
 
 	engine := a.engine
 	timeout := a.timeout
@@ -1078,6 +1153,9 @@ func (a *App) refreshImages(quiet bool) {
 			}
 			a.imagesBusy = false
 			if err != nil {
+				if quiet && a.page.Get() != pageImages {
+					return
+				}
 				a.images.Set(nil)
 				a.imagesState.Set(LoadError)
 				a.imagesErr.Set(docker.UserMessage(err))
@@ -1094,19 +1172,38 @@ func (a *App) refreshImages(quiet bool) {
 }
 
 // RefreshVolumes starts an asynchronous fetch of the daemon's volumes.
-func (a *App) RefreshVolumes() {
+func (a *App) RefreshVolumes() { a.refreshVolumes(false) }
+
+func (a *App) refreshVolumes(quiet bool) {
+	if quiet && a.volumesBusy {
+		return
+	}
+	detailName := ""
+	if !quiet && a.page.Peek() == pageVolumeDetail {
+		detailName = a.volDetail.Name.Peek()
+	}
 	a.volumesSeq++
 	seq := a.volumesSeq
 	if a.engine == nil {
+		if quiet {
+			return
+		}
 		a.volumes.Set(nil)
 		a.volumesState.Set(LoadError)
 		a.volumesErr.Set("Docker is not configured: no engine is available.")
+		if detailName != "" {
+			a.notice.Set(notice{text: a.tr(a.volumesErr.Peek()), err: true})
+		}
+		a.volumesBusy = false
 		a.invalidate()
 		return
 	}
-	a.volumesState.Set(LoadLoading)
-	a.volumesErr.Set("")
-	a.invalidate()
+	if !quiet {
+		a.volumesState.Set(LoadLoading)
+		a.volumesErr.Set("")
+		a.invalidate()
+	}
+	a.volumesBusy = true
 
 	engine := a.engine
 	timeout := a.timeout
@@ -1118,15 +1215,26 @@ func (a *App) RefreshVolumes() {
 			if a.closed || seq != a.volumesSeq {
 				return
 			}
+			a.volumesBusy = false
 			if err != nil {
+				if quiet && a.page.Get() != pageVolumes {
+					return
+				}
 				a.volumes.Set(nil)
 				a.volumesState.Set(LoadError)
 				a.volumesErr.Set(docker.UserMessage(err))
+				if detailName != "" && a.page.Get() == pageVolumeDetail && a.volDetail.Name.Peek() == detailName {
+					a.notice.Set(notice{text: a.tr(docker.UserMessage(err)), err: true})
+				}
 				a.volumesErrKind.Set(docker.KindOf(err))
 				a.noteDaemonError(err)
 				return
 			}
-			a.volumes.Set(mergeVolumeUsage(items, a.diskUsage.Peek().VolumeItems))
+			items = mergeVolumeUsage(items, a.diskUsage.Peek().VolumeItems)
+			a.volumes.Set(items)
+			if detailName != "" && a.page.Get() == pageVolumeDetail && a.volDetail.Name.Peek() == detailName {
+				a.updateVolumeDetail(items)
+			}
 			a.volumesState.Set(LoadLoaded)
 			a.volumesErr.Set("")
 			a.volumesErrKind.Set(docker.Kind(""))
@@ -1135,19 +1243,31 @@ func (a *App) RefreshVolumes() {
 }
 
 // RefreshNetworks starts an asynchronous fetch of the daemon's networks.
-func (a *App) RefreshNetworks() {
+func (a *App) RefreshNetworks() { a.refreshNetworks(false) }
+
+func (a *App) refreshNetworks(quiet bool) {
+	if quiet && a.networksBusy {
+		return
+	}
 	a.networksSeq++
 	seq := a.networksSeq
 	if a.engine == nil {
+		if quiet {
+			return
+		}
 		a.networks.Set(nil)
 		a.networksState.Set(LoadError)
 		a.networksErr.Set("Docker is not configured: no engine is available.")
+		a.networksBusy = false
 		a.invalidate()
 		return
 	}
-	a.networksState.Set(LoadLoading)
-	a.networksErr.Set("")
-	a.invalidate()
+	if !quiet {
+		a.networksState.Set(LoadLoading)
+		a.networksErr.Set("")
+		a.invalidate()
+	}
+	a.networksBusy = true
 
 	engine := a.engine
 	timeout := a.timeout
@@ -1159,7 +1279,11 @@ func (a *App) RefreshNetworks() {
 			if a.closed || seq != a.networksSeq {
 				return
 			}
+			a.networksBusy = false
 			if err != nil {
+				if quiet && a.page.Get() != pageNetworks {
+					return
+				}
 				a.networks.Set(nil)
 				a.networksState.Set(LoadError)
 				a.networksErr.Set(docker.UserMessage(err))
@@ -1175,7 +1299,7 @@ func (a *App) RefreshNetworks() {
 	})
 }
 
-// refreshPage loads the data of the page shown, if it is not loaded yet.
+// refreshPage reloads the active list or restarts the event stream.
 func (a *App) refreshPage(p Page) {
 	switch p {
 	case pageContainers, pageCompose:
@@ -1210,6 +1334,29 @@ func (a *App) stopDetailActivity() {
 	a.detail.DiffSeq++
 }
 
+// Direct links and Quick Jump must release the same resources as sidebar navigation.
+func (a *App) leavePage() {
+	switch a.page.Get() {
+	case pageDetail:
+		a.stopDetailActivity()
+	case pageCompose:
+		a.closeComposeLogs()
+	case pageComposeDetail:
+		a.stopComposeDetailActivity()
+	case pageImages:
+		a.stopPull()
+	case pageImageDetail:
+		a.imgDetail.Seq++
+		a.imgDetail.files.stop()
+	case pageVolumeDetail:
+		a.volDetail.files.stop()
+	case pageNetworkDetail:
+		a.netDetail.Seq++
+	case pageEvents:
+		a.stopEvents()
+	}
+}
+
 // navigate switches the main pane to p and refreshes its data.
 func (a *App) navigate(p Page) {
 	switch p {
@@ -1217,24 +1364,7 @@ func (a *App) navigate(p Page) {
 	default:
 		return
 	}
-	if a.page.Get() == pageDetail {
-		a.stopDetailActivity()
-	}
-	if a.page.Get() == pageCompose {
-		a.closeComposeLogs()
-	}
-	if a.page.Get() == pageImageDetail {
-		a.imgDetail.files.stop()
-	}
-	if a.page.Get() == pageVolumeDetail {
-		a.volDetail.files.stop()
-	}
-	if a.page.Get() == pageEvents {
-		a.stopEvents()
-	}
-	if a.page.Get() == pageImages {
-		a.stopPull()
-	}
+	a.leavePage()
 	a.page.Set(p)
 	a.sidebarSel.Set(string(p))
 	a.notice.Set(notice{})
@@ -1273,21 +1403,35 @@ func (a *App) noteDaemonError(err error) {
 // flight. It runs on the UI thread.
 func (a *App) markClosed() {
 	a.closed = true
+	a.cancelDaemon()
 	a.containersSeq++
 	a.containersBusy = false
 	a.imagesSeq++
 	a.imagesBusy = false
 	a.volumesSeq++
+	a.volumesBusy = false
 	a.networksSeq++
+	a.networksBusy = false
 	a.daemonSeq++
 	a.storageSeq++
 	a.buildsSeq++
+	a.buildsBusy = false
 	a.imgDetail.Seq++
 	a.imgDetail.files.stop()
 	a.volDetail.files.stop()
 	a.netDetail.Seq++
 	a.stopDetailActivity()
+	a.stopComposeDetailActivity()
 	a.stopComposeLogs()
+	a.resetDialogs()
+	a.destroyTray()
+	a.stopEvents()
+	a.stopAutoRefresh()
+	a.stopPull()
+}
+
+func (a *App) resetDialogs() {
+	a.noticeDetails.Set(nil)
 	a.palette.Open.Set(false)
 	a.confirm.Set(nil)
 	a.create.Open.Set(false)
@@ -1314,10 +1458,6 @@ func (a *App) markClosed() {
 	a.endpointDlg.Open.Set(false)
 	a.pullDlgOpen.Set(false)
 	a.hubSearch.Seq++
-	a.destroyTray()
-	a.stopEvents()
-	a.stopAutoRefresh()
-	a.stopPull()
 }
 
 // runAsync runs background work without blocking the UI thread.

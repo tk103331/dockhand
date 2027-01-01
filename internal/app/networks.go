@@ -3,13 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
-	"github.com/ELY-Open-Source/CrychicUI/data"
-	"github.com/ELY-Open-Source/CrychicUI/feedback"
+	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/overlay"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
@@ -43,20 +43,33 @@ func (a *App) filteredNetworks() []network.Summary {
 		if strings.Contains(strings.ToLower(n.Name), q) ||
 			strings.Contains(strings.ToLower(n.Driver), q) ||
 			strings.Contains(strings.ToLower(n.Scope), q) ||
-			strings.Contains(strings.ToLower(n.ID), q) {
+			strings.Contains(strings.ToLower(n.ID), q) ||
+			strings.Contains(strings.ToLower(n.Labels[labelComposeProject]), q) || networkAddressMatches(n, q) {
 			out = append(out, n)
 		}
 	}
 	return out
 }
 
+func networkAddressMatches(n network.Summary, q string) bool {
+	for _, cfg := range n.IPAM.Config {
+		if (cfg.Subnet.IsValid() && strings.Contains(cfg.Subnet.String(), q)) ||
+			(cfg.Gateway.IsValid() && strings.Contains(cfg.Gateway.String(), q)) {
+			return true
+		}
+	}
+	return false
+}
+
 // networksView draws the network list with search, create, prune and remove.
 func (a *App) networksView() {
 	lang := a.lang.Peek()
-	a.listToolbar("Networks", a.networkFilter, a.networksState, a.RefreshNetworks, func() {
+	a.listToolbar("Networks", "network", a.networkFilter, a.networksState, a.RefreshNetworks, nil, func() {
 		button.LoadingButton(tr(lang, "Prune"), a.pruningNetworks, a.askPruneNetworks).
 			Key("networks-prune").
-			Disabled(func() bool { return a.pruningNetworks.Get() || a.networksState.Get() != LoadLoaded })
+			Disabled(func() bool {
+				return a.pruningNetworks.Get() || a.networksState.Get() != LoadLoaded || !slices.ContainsFunc(a.networks.Get(), func(n network.Summary) bool { return !isBuiltinNetwork(n.Name) })
+			})
 		button.Solid(tr(lang, "Create network"), a.openNetworkCreateForm).Key("networks-create")
 	})
 
@@ -99,33 +112,32 @@ func (a *App) networkTable() {
 		a.selectedNetworks,
 		label,
 		"",
-		func() int { return len(a.selectedNetworkIDs()) },
 		a.bulkNetBusy,
 		"Removing selected networks…",
 		func() {
-			button.Destructive(tr(lang, "Remove selected"), a.askBulkRemoveNetworks).Key("bulk-net-remove").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
-			button.Ghost(tr(lang, "Clear"), func() { a.selectedNetworks.Set(map[string]bool{}) }).Key("bulk-net-clear").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 8), s.FontSize(11.5))
+			bulkAction(tr(lang, "Remove selected"), "trash-2", "bulk-net-remove", true, a.askBulkRemoveNetworks)
+			bulkAction(tr(lang, "Clear selection"), "x", "bulk-net-clear", false, func() { a.selectedNetworks.Set(map[string]bool{}) })
 		},
 	)
 	if len(all) == 0 {
-		feedback.EmptyState("network", tr(lang, "No networks"), tr(lang, "There are no networks on this Docker daemon."), "", nil)
+		listEmpty("network", tr(lang, "No networks"), tr(lang, "There are no networks on this Docker daemon."), "", nil)
 		return
 	}
 	if len(rows) == 0 {
-		feedback.EmptyState("search", tr(lang, "No networks match the filter."), "", tr(lang, "Clear filter"), func() { a.networkFilter.Set("") })
+		listEmpty("search", tr(lang, "No networks match the filter."), "", tr(lang, "Clear filter"), func() { a.networkFilter.Set("") })
 		return
 	}
 
 	cols := []ui.TableColumn{
-		{Title: tr(lang, "Name"), ID: "name", MinWidth: 140, Sortable: true},
+		{Title: tr(lang, "Name"), ID: "name", MinWidth: 105, Sortable: true},
 		{Title: tr(lang, "Driver"), ID: "driver", Width: 82, Sortable: true},
 		{Title: tr(lang, "Scope"), ID: "scope", Width: 72, Sortable: true},
-		{Title: tr(lang, "Subnet"), ID: "subnet", Width: 124},
-		{Title: "ID", ID: "id", Width: 96},
-		{Title: tr(lang, "Created"), ID: "created", Width: 152, Sortable: true},
-		{Title: tr(lang, "Actions"), ID: "actions", Width: 84, Fixed: true},
+		{Title: tr(lang, "Subnet"), ID: "subnet", Width: 150},
+		{Title: "ID", ID: "id", Width: 112},
+		{Title: tr(lang, "Created"), ID: "created", Width: tableTimeWidth, Sortable: true},
+		{Title: tr(lang, "Actions"), ID: "actions", Width: 78, Fixed: true},
 	}
-	data.DataTable("Networks", rows, func(n network.Summary) string { return n.ID }, cols, func(n network.Summary, col int) {
+	appTable("Networks", a.listScroll[pageNetworks], rows, func(n network.Summary) string { return n.ID }, cols, func(n network.Summary, col int) {
 		switch col {
 		case 0:
 			net := n
@@ -139,48 +151,52 @@ func (a *App) networkTable() {
 							glyph = "square-check"
 							col = s.Palette.Accent
 						}
-						button.IconButton("Select "+net.Name, glyph, func() { a.toggleNetworkSelected(net.ID) }).
+						button.IconButton(fmt.Sprintf(tr(lang, "Select %s"), net.Name), glyph, func() { a.toggleNetworkSelected(net.ID) }).
 							Key("net-sel:"+net.ID).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(col))
 					})
 				}
 				button.Ghost(net.Name, func() { a.openNetwork(net.ID, net.Name) }).
-					Key("net-open:"+net.ID).Label("Inspect "+net.Name).
-					Style(s.Height(24), s.Padding(1, 3), s.NoShrink(false), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.Grow(1), s.Basis(0), s.Overflow(s.ClipX)).
-					Tooltip("Inspect " + net.Name)
+					Key("net-open:"+net.ID).Label(fmt.Sprintf(tr(lang, "Inspect %s"), net.Name)).
+					Style(s.Height(24), s.Padding(1, 3), s.Justify(s.Start), s.NoShrink(false), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.Grow(1), s.Basis(0), s.Overflow(s.ClipX)).
+					Tooltip(fmt.Sprintf(tr(lang, "Inspect %s"), net.Name))
 			})
 		case 1:
 			ui.Text(n.Driver).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 2:
 			ui.Text(n.Scope).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 3:
-			subnet := "—"
-			if len(n.IPAM.Config) > 0 && n.IPAM.Config[0].Subnet.IsValid() {
-				subnet = n.IPAM.Config[0].Subnet.String()
+			var subnets []string
+			for _, cfg := range n.IPAM.Config {
+				if cfg.Subnet.IsValid() {
+					subnets = append(subnets, cfg.Subnet.String())
+				}
+			}
+			subnet := strings.Join(subnets, ", ")
+			if subnet == "" {
+				subnet = "—"
 			}
 			ui.Text(subnet).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(subnet)
 		case 4:
 			ui.Text(shortID(n.ID)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).Tooltip(n.ID)
 		case 5:
-			created := "—"
-			if !n.Created.IsZero() {
-				created = formatTime(n.Created)
-			}
-			ui.Text(created).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			tableTimestamp(formatTime(n.Created))
 		case 6:
-			if isBuiltinNetwork(n.Name) {
-				ui.Text("—").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				return
-			}
-			ui.Dynamic(func() {
-				if pending := a.pendingNetworks.Get()[n.ID]; pending != "" {
-					ui.Text(pending+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+				copyNameAction(lang, "net-copy:"+n.ID, n.Name)
+				if isBuiltinNetwork(n.Name) {
 					return
 				}
-				id, name := n.ID, n.Name
-				a.actionButton(false, actionRemove, "net-remove:"+id, func() { a.askRemoveNetwork(id, name) })
+				ui.Dynamic(func() {
+					if pending := a.pendingNetworks.Get()[n.ID]; pending != "" {
+						ui.Text(tr(a.lang.Peek(), pending)+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						return
+					}
+					id, name := n.ID, n.Name
+					a.actionButton(actionRemove, "net-remove:"+id, func() { a.askRemoveNetwork(id, name) })
+				})
 			})
 		}
-	}, data.DataTableOptions[string]{Sort: a.networkSort}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+	}, a.networkSort, a.activeNetworkRow, func(n network.Summary) { a.openNetwork(n.ID, n.Name) }, "created", "id").Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 }
 
 func (a *App) sortedNetworks(rows []network.Summary) []network.Summary {
@@ -190,6 +206,9 @@ func (a *App) sortedNetworks(rows []network.Summary) []network.Summary {
 	}
 	out := append([]network.Summary(nil), rows...)
 	sort.SliceStable(out, func(i, j int) bool {
+		if ord.Descending {
+			i, j = j, i
+		}
 		var less bool
 		switch ord.Column {
 		case "name":
@@ -202,9 +221,6 @@ func (a *App) sortedNetworks(rows []network.Summary) []network.Summary {
 			less = out[i].Created.Before(out[j].Created)
 		default:
 			return false
-		}
-		if ord.Descending {
-			return !less
 		}
 		return less
 	})
@@ -227,7 +243,7 @@ func (a *App) selectedNetworkIDs() []string {
 		return nil
 	}
 	var out []string
-	for _, n := range a.networks.Get() {
+	for _, n := range a.filteredNetworks() {
 		if sel[n.ID] && !isBuiltinNetwork(n.Name) {
 			out = append(out, n.ID)
 		}
@@ -241,58 +257,25 @@ func (a *App) askBulkRemoveNetworks() {
 		return
 	}
 	a.confirm.Set(&Confirm{
-		Title:       fmt.Sprintf("Remove %s?", plural(len(ids), "network", "networks")),
+		Title:       fmt.Sprintf(a.tr("Remove %s?"), trPlural(a.lang.Peek(), len(ids), "network", "networks", "个网络")),
 		Body:        "Selected custom networks will be deleted. Predefined networks are never removed.",
 		Buttons:     []string{"Cancel", "Remove"},
 		Destructive: true,
-		OnConfirm:   a.bulkRemoveNetworks,
+		OnConfirm:   func() { a.removeSelectedNetworks(ids) },
 	})
 }
 
 func (a *App) bulkRemoveNetworks() {
-	if a.bulkNetBusy.Get() || a.engine == nil {
-		return
-	}
-	ids := a.selectedNetworkIDs()
-	if len(ids) == 0 {
-		return
-	}
-	a.bulkNetBusy.Set(true)
-	a.notice.Set(notice{})
-	engine := a.engine
-	timeout := a.timeout
-	a.runAsync(func() {
-		var failed int
-		var lastErr error
-		for _, id := range ids {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			err := engine.RemoveNetwork(ctx, id)
-			cancel()
-			if err != nil {
-				failed++
-				lastErr = err
-			}
-		}
-		a.post(func() {
-			if a.closed {
-				return
-			}
-			a.bulkNetBusy.Set(false)
-			a.selectedNetworks.Set(map[string]bool{})
-			if failed > 0 {
-				a.noteDaemonError(lastErr)
-				a.notice.Set(notice{text: fmt.Sprintf("Could not remove %d of %s: %s", failed, plural(len(ids), "network", "networks"), docker.UserMessage(lastErr)), err: true})
-			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Removed %s.", plural(len(ids), "network", "networks"))})
-			}
-			a.RefreshNetworks()
-		})
-	})
+	a.removeSelectedNetworks(a.selectedNetworkIDs())
+}
+
+func (a *App) removeSelectedNetworks(ids []string) {
+	a.runBatch(pageNetworks, actionRemove, ids)
 }
 
 func (a *App) askRemoveNetwork(id, name string) {
 	a.confirm.Set(&Confirm{
-		Title:       fmt.Sprintf("Remove network %q?", name),
+		Title:       fmt.Sprintf(a.tr("Remove network %q?"), name),
 		Body:        "This deletes the network. Networks with active container endpoints cannot be removed.",
 		Buttons:     []string{"Cancel", "Remove"},
 		Destructive: true,
@@ -305,7 +288,7 @@ func (a *App) removeNetwork(id, name string) {
 		return
 	}
 	if a.engine == nil {
-		a.notice.Set(notice{text: "Docker is not configured: no engine is available.", err: true})
+		a.notice.Set(notice{text: a.tr("Docker is not configured: no engine is available."), err: true})
 		return
 	}
 	updateMap(a.pendingNetworks, func(m map[string]string) { m[id] = "Removing" })
@@ -314,24 +297,22 @@ func (a *App) removeNetwork(id, name string) {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		err := engine.RemoveNetwork(ctx, id)
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		task.post(func() {
 			updateMap(a.pendingNetworks, func(m map[string]string) { delete(m, id) })
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice.Set(notice{text: fmt.Sprintf("Could not remove network %s: %s", name, docker.UserMessage(err)), err: true})
+				a.notice.Set(notice{text: a.trf("Could not remove network %s: %s", name, docker.UserMessage(err)), err: true})
 			} else {
-				a.notice.Set(notice{text: "Removed network " + name + "."})
 				if a.page.Get() == pageNetworkDetail && a.netDetail.ID.Get() == id {
-					a.backToNetworks()
-					return
+					a.leavePage()
+					a.page.Set(pageNetworks)
+					a.sidebarSel.Set(string(pageNetworks))
 				}
+				a.notice.Set(notice{text: a.trf("Removed network %s.", name)})
 			}
 			a.RefreshNetworks()
 		})
@@ -346,6 +327,7 @@ func (a *App) askPruneNetworks() {
 		Title:       "Prune unused networks?",
 		Body:        "Removes all custom networks not used by any container. Predefined networks are kept.",
 		Buttons:     []string{"Cancel", "Prune"},
+		DaemonWide:  true,
 		Destructive: true,
 		OnConfirm:   a.pruneNetworks,
 	})
@@ -356,7 +338,7 @@ func (a *App) pruneNetworks() {
 		return
 	}
 	if a.engine == nil {
-		a.notice.Set(notice{text: "Docker is not configured: no engine is available.", err: true})
+		a.notice.Set(notice{text: a.tr("Docker is not configured: no engine is available."), err: true})
 		return
 	}
 	a.pruningNetworks.Set(true)
@@ -365,22 +347,19 @@ func (a *App) pruneNetworks() {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		res, err := engine.PruneNetworks(ctx)
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		task.post(func() {
 			a.pruningNetworks.Set(false)
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice.Set(notice{text: "Could not prune networks: " + docker.UserMessage(err), err: true})
+				a.notice.Set(notice{text: a.trf("Could not prune networks: %s", docker.UserMessage(err)), err: true})
 			} else if res.Deleted == 0 {
-				a.notice.Set(notice{text: "No unused networks to prune."})
+				a.notice.Set(notice{text: a.tr("No unused networks to prune.")})
 			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Pruned %s.", plural(res.Deleted, "network", "networks"))})
+				a.notice.Set(notice{text: a.trf("Pruned %s.", trPlural(a.lang.Peek(), res.Deleted, "network", "networks", "个网络"))})
 			}
 			a.RefreshNetworks()
 		})
@@ -437,12 +416,12 @@ func (a *App) createNetwork() {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		_, err := engine.CreateNetwork(ctx, spec)
-		a.post(func() {
-			if a.closed || gen != a.netCreateGen {
+		task.post(func() {
+			if gen != a.netCreateGen {
 				return
 			}
 			f.Running.Set(false)
@@ -454,7 +433,7 @@ func (a *App) createNetwork() {
 			f.Open.Set(false)
 			f.Name.Set("")
 			f.Err.Set("")
-			a.notice.Set(notice{text: "Created network " + name + "."})
+			a.notice.Set(notice{text: a.trf("Created network %s.", name)})
 			a.RefreshNetworks()
 		})
 	})
@@ -483,7 +462,7 @@ func (a *App) networkCreateDialog() {
 			choice.Toggle(tr(lang, "Internal (restrict external access)"), f.Internal).Key("net-create-internal").Disabled(f.Running)
 		})
 		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
-			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
+			ui.Text(func() string { return tr(lang, f.Err.Get()) }).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
 			button.Ghost(tr(lang, "Cancel"), a.closeNetworkCreateForm).Key("net-create-cancel").Disabled(f.Running)
@@ -493,6 +472,11 @@ func (a *App) networkCreateDialog() {
 }
 
 func (a *App) openNetwork(id, name string) {
+	a.netConnectSeq++
+	a.netConnectTarget.Set("")
+	a.netConnectBusy.Set(false)
+	a.leavePage()
+	a.detailRevision.Set(a.detailRevision.Peek() + 1)
 	d := &a.netDetail
 	d.ID.Set(id)
 	d.Name.Set(name)
@@ -561,13 +545,30 @@ func (a *App) networkDetailView() {
 	d := &a.netDetail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
 		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToNetworks)
-		typography.Heading(d.Name, 3).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.Name)
-		ui.Spacer()
+		detailHeading(d.Name, "network")
+		ui.Dynamic(func() {
+			if d.State.Get() != LoadLoaded {
+				return
+			}
+			ins := d.Inspect.Get()
+			compact := compactWindow()
+			ui.Show(func() bool { return !compact.Get() }, func() {
+				if ins.Driver != "" {
+					display.Badge(ins.Driver, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(100))
+				}
+				if ins.Scope != "" {
+					display.Badge(ins.Scope, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(96))
+				}
+			})
+			if proj := strings.TrimSpace(ins.Labels[labelComposeProject]); proj != "" {
+				a.projectLink("net-detail-compose:"+proj, proj)
+			}
+		})
 		button.CopyButton(tr(lang, "Copy ID"), d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
 		ui.Show(func() bool { return !isBuiltinNetwork(d.Name.Get()) }, func() {
-			a.actionButton(false, actionRemove, "net-detail-remove", func() { a.askRemoveNetwork(d.ID.Get(), d.Name.Get()) })
+			a.actionButton(actionRemove, "net-detail-remove", func() { a.askRemoveNetwork(d.ID.Get(), d.Name.Get()) }).Disabled(func() bool { return a.pendingNetworks.Get()[d.ID.Get()] != "" })
 		})
-		button.RefreshButton(tr(lang, "Refresh"), func() bool { return d.State.Get() == LoadLoading }, a.refreshNetworkDetail)
+		refreshButton(lang, func() bool { return d.State.Get() == LoadLoading }, a.refreshNetworkDetail)
 	})
 
 	ui.Dynamic(func() {
@@ -583,39 +584,65 @@ func (a *App) networkDetailView() {
 			return
 		}
 		ins := d.Inspect.Get()
-		layout.Panel(func() {
-			a.sectionHeading("Network details", "network")
-			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				// Card 1: Basic network metadata, IPAM configuration, and flags.
+				layout.Panel(func() {
+					a.sectionHeading("Network details", "network")
 					inspectRow(tr(lang, "Name"), ins.Name, false)
 					inspectRow("ID", ins.ID, true)
 					inspectRow(tr(lang, "Driver"), ins.Driver, false)
 					inspectRow(tr(lang, "Scope"), ins.Scope, false)
-					if len(ins.IPAM.Config) > 0 {
-						cfg := ins.IPAM.Config[0]
-						if cfg.Subnet.IsValid() {
-							inspectRow(tr(lang, "Subnet"), cfg.Subnet.String(), true)
-						}
-						if cfg.Gateway.IsValid() {
-							inspectRow(tr(lang, "Gateway"), cfg.Gateway.String(), true)
-						}
-					}
-					internal := tr(lang, "Off")
-					if ins.Internal {
-						internal = tr(lang, "On")
-					}
-					inspectRow(tr(lang, "Internal"), internal, false)
-					ipv6 := tr(lang, "Off")
-					if ins.EnableIPv6 {
-						ipv6 = tr(lang, "On")
-					}
-					inspectRow("IPv6", ipv6, false)
 					if !ins.Created.IsZero() {
 						inspectRow(tr(lang, "Created"), formatTime(ins.Created), false)
 					}
 
-					ui.Box().Style(s.Height(6))
-					a.sectionHeading("Connected containers", "box")
+					if len(ins.IPAM.Config) > 0 {
+						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(3, 0), s.Background(s.Palette.Border.Alpha(0.6)))
+						for _, cfg := range ins.IPAM.Config {
+							if cfg.Subnet.IsValid() {
+								inspectRow(tr(lang, "Subnet"), cfg.Subnet.String(), true)
+							}
+							if cfg.Gateway.IsValid() {
+								inspectRow(tr(lang, "Gateway"), cfg.Gateway.String(), true)
+							}
+							if cfg.IPRange.IsValid() {
+								inspectRow(tr(lang, "IP Range"), cfg.IPRange.String(), true)
+							}
+						}
+					}
+
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Margin(3, 0), s.Background(s.Palette.Border.Alpha(0.6)))
+					boolLabel := func(v bool) (string, display.BadgeVariant) {
+						if v {
+							return tr(lang, "On"), display.BadgeSuccess
+						}
+						return tr(lang, "Off"), display.BadgeNeutral
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						for _, flag := range []struct {
+							name string
+							val  bool
+						}{
+							{tr(lang, "Internal"), ins.Internal},
+							{"IPv6", ins.EnableIPv6},
+							{tr(lang, "Attachable"), ins.Attachable},
+						} {
+							lbl, variant := boolLabel(flag.val)
+							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+								typography.Caption(flag.name).Style(s.SingleLine(true))
+								display.Badge(lbl, display.BadgeOptions{Variant: variant}).Style(s.Padding(1, 6))
+							})
+						}
+					})
+				}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(6))
+
+				// Card 2: Connected containers in an aligned table + Connect input.
+				layout.Panel(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						a.sectionHeading("Connected containers", "box")
+						display.Badge(fmt.Sprintf("%d", len(ins.Containers)), display.BadgeOptions{Variant: display.BadgeNeutral})
+					})
 					if len(ins.Containers) == 0 {
 						typography.Caption(tr(lang, "No containers are connected to this network."))
 					} else {
@@ -627,61 +654,105 @@ func (a *App) networkDetailView() {
 							return ins.Containers[cids[i]].Name < ins.Containers[cids[j]].Name
 						})
 						netID := ins.ID
-						for _, cid := range cids {
-							id := cid
-							ep := ins.Containers[id]
-							name := ep.Name
-							if name == "" {
-								name = shortID(id)
-							}
-							var meta []string
-							if ep.IPv4Address.IsValid() {
-								meta = append(meta, ep.IPv4Address.String())
-							}
-							if len(ep.MacAddress) > 0 {
-								meta = append(meta, ep.MacAddress.String())
-							}
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-								button.Ghost(name, func() { a.openContainer(id, name) }).
-									Style(s.Height(22), s.Padding(1, 4), s.FontWeight(600), s.TextColor(s.Palette.Accent))
-								if len(meta) > 0 {
-									ui.Text(strings.Join(meta, " · ")).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-								}
-								ui.Spacer()
-								button.IconLabel(tr(lang, "Disconnect"), "unlink", func() { a.disconnectFromNetwork(netID, id, name) }).
-									Key("net-disc:"+id).Disabled(a.netConnectBusy).
-									Style(s.Height(22), s.Padding(1, 6), s.FontSize(11.5), s.TextColor(s.Palette.Danger))
+						ui.Column().Style(s.Width(s.Fill), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.6)), s.Overflow(s.Clip)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Padding(6, 10), s.Align(s.Center), s.BorderColor(s.Palette.Border.Alpha(0.6)), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+								typography.Caption(tr(lang, "Container")).Style(s.Grow(1), s.Basis(0), s.FontWeight(600))
+								typography.Caption("IPv4").Style(s.Width(156), s.NoShrink(true), s.FontWeight(600))
+								typography.Caption("MAC").Style(s.Width(148), s.NoShrink(true), s.FontWeight(600))
+								typography.Caption(tr(lang, "Actions")).Style(s.Width(48), s.NoShrink(true), s.FontWeight(600), s.TextAlign(s.End))
 							})
-						}
+							for i, cid := range cids {
+								id := cid
+								ep := ins.Containers[id]
+								name := ep.Name
+								if name == "" {
+									name = shortID(id)
+								}
+								ipv4 := "—"
+								if ep.IPv4Address.IsValid() {
+									ipv4 = ep.IPv4Address.String()
+								}
+								mac := "—"
+								if len(ep.MacAddress) > 0 {
+									mac = ep.MacAddress.String()
+								}
+								rowStyle := s.Of(
+									s.Width(s.Fill), s.Gap(12), s.Padding(5, 10), s.Align(s.Center),
+									s.Hover(s.Background(s.Palette.SurfaceHover)),
+								)
+								if i > 0 {
+									rowStyle = s.Of(rowStyle, s.BorderColor(s.Palette.Border.Alpha(0.45)), s.BorderWidth(1, 0, 0, 0))
+								}
+								ui.Row().Style(rowStyle).Children(func() {
+									ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center)).Children(func() {
+										inlineLink("net-ctr:"+id, name, "Open "+name, func() { a.openContainer(id, name) })
+									})
+									ui.Text(ipv4).Selectable().Style(s.Width(156), s.NoShrink(true), s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ipv4)
+									ui.Text(mac).Selectable().Style(s.Width(148), s.NoShrink(true), s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(mac)
+									ui.Row().Style(s.Width(48), s.NoShrink(true), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+										button.IconButton(tr(lang, "Disconnect"), "unlink", func() { a.disconnectFromNetwork(netID, id, name) }).
+											Key("net-disc:"+id).Disabled(a.netConnectBusy).
+											Style(s.Size(24, 24), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.Danger)).
+											Tooltip(tr(lang, "Disconnect"))
+									})
+								})
+							}
+						})
 					}
 
 					// Connect an existing container to this network.
-					ui.Box().Style(s.Height(4))
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 						ui.TextInput(a.netConnectTarget).Placeholder(tr(lang, "Container name or ID to connect")).
 							OnSubmit(func() { a.connectToNetwork(ins.ID) }).
 							Key("net-connect-target").Label("Connect container").
-							Style(s.Grow(1), s.Basis(0), s.MaxWidth(280), s.Background(s.Palette.Background), s.Padding(6, 10)).
+							Style(s.Grow(1), s.Basis(0), s.MaxWidth(300), s.Background(s.Palette.Background), s.Padding(6, 10)).
 							Disabled(a.netConnectBusy)
 						button.LoadingButton(tr(lang, "Connect"), a.netConnectBusy, func() { a.connectToNetwork(ins.ID) }).
 							Key("net-connect-btn").Disabled(a.netConnectBusy)
 					})
+				}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(8))
 
-					if len(ins.Labels) > 0 {
-						ui.Box().Style(s.Height(6))
-						a.sectionHeading("Labels", "tag")
-						keys := make([]string, 0, len(ins.Labels))
-						for k := range ins.Labels {
-							keys = append(keys, k)
-						}
-						sort.Strings(keys)
-						for _, k := range keys {
-							inspectRow(k, ins.Labels[k], true)
-						}
+				// Card 3: Driver options (when present).
+				if len(ins.Options) > 0 {
+					optKeys := make([]string, 0, len(ins.Options))
+					for k := range ins.Options {
+						optKeys = append(optKeys, k)
 					}
-				})
+					sort.Strings(optKeys)
+					layout.Panel(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+							a.sectionHeading("Options", "sliders-horizontal")
+							display.Badge(fmt.Sprintf("%d", len(optKeys)), display.BadgeOptions{Variant: display.BadgeNeutral})
+						})
+						ui.Column().Style(s.Width(s.Fill), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.6))).Children(func() {
+							for i, k := range optKeys {
+								inspectKVRow(k, ins.Options[k], i > 0)
+							}
+						})
+					}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(8))
+				}
+
+				// Card 4: Labels (wide key column + selectable values).
+				if len(ins.Labels) > 0 {
+					keys := make([]string, 0, len(ins.Labels))
+					for k := range ins.Labels {
+						keys = append(keys, k)
+					}
+					sort.Strings(keys)
+					layout.Panel(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+							a.sectionHeading("Labels", "tag")
+							display.Badge(fmt.Sprintf("%d", len(keys)), display.BadgeOptions{Variant: display.BadgeNeutral})
+						})
+						ui.Column().Style(s.Width(s.Fill), s.Radius(6), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.6))).Children(func() {
+							for i, k := range keys {
+								inspectKVRow(k, ins.Labels[k], i > 0)
+							}
+						})
+					}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14), s.Gap(8))
+				}
 			})
-		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
+		})
 	})
 }
 
@@ -691,30 +762,37 @@ func (a *App) connectToNetwork(networkID string) {
 	}
 	target := strings.TrimSpace(a.netConnectTarget.Get())
 	if target == "" {
-		a.notice.Set(notice{text: "Enter a container name or ID to connect.", err: true})
+		a.notice.Set(notice{text: a.tr("Enter a container name or ID to connect."), err: true})
 		return
 	}
+	revision := a.detailRevision.Peek()
+	a.netConnectSeq++
+	seq := a.netConnectSeq
 	a.netConnectBusy.Set(true)
 	a.notice.Set(notice{})
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		err := engine.NetworkConnect(ctx, networkID, target)
-		a.post(func() {
-			if a.closed {
-				return
+		task.post(func() {
+			if seq == a.netConnectSeq {
+				a.netConnectBusy.Set(false)
 			}
-			a.netConnectBusy.Set(false)
+			stillViewing := a.page.Peek() == pageNetworkDetail && a.netDetail.ID.Peek() == networkID && revision == a.detailRevision.Peek()
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice.Set(notice{text: fmt.Sprintf("Could not connect %s: %s", target, docker.UserMessage(err)), err: true})
+				a.notice.Set(notice{text: a.trf("Could not connect %s: %s", target, docker.UserMessage(err)), err: true})
 				return
 			}
-			a.netConnectTarget.Set("")
-			a.notice.Set(notice{text: fmt.Sprintf("Connected %s to network.", target)})
-			a.refreshNetworkDetail()
+			a.notice.Set(notice{text: a.trf("Connected %s to network.", target)})
+			if stillViewing {
+				a.netConnectTarget.Set("")
+				a.refreshNetworkDetail()
+			} else if a.page.Peek() == pageNetworks {
+				a.RefreshNetworks()
+			}
 		})
 	})
 }
@@ -723,26 +801,33 @@ func (a *App) disconnectFromNetwork(networkID, containerID, name string) {
 	if a.netConnectBusy.Get() || a.engine == nil {
 		return
 	}
+	revision := a.detailRevision.Peek()
+	a.netConnectSeq++
+	seq := a.netConnectSeq
 	a.netConnectBusy.Set(true)
 	a.notice.Set(notice{})
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		err := engine.NetworkDisconnect(ctx, networkID, containerID, false)
-		a.post(func() {
-			if a.closed {
-				return
+		task.post(func() {
+			if seq == a.netConnectSeq {
+				a.netConnectBusy.Set(false)
 			}
-			a.netConnectBusy.Set(false)
+			stillViewing := a.page.Peek() == pageNetworkDetail && a.netDetail.ID.Peek() == networkID && revision == a.detailRevision.Peek()
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice.Set(notice{text: fmt.Sprintf("Could not disconnect %s: %s", name, docker.UserMessage(err)), err: true})
+				a.notice.Set(notice{text: a.trf("Could not disconnect %s: %s", name, docker.UserMessage(err)), err: true})
 				return
 			}
-			a.notice.Set(notice{text: fmt.Sprintf("Disconnected %s from network.", name)})
-			a.refreshNetworkDetail()
+			a.notice.Set(notice{text: a.trf("Disconnected %s from network.", name)})
+			if stillViewing {
+				a.refreshNetworkDetail()
+			} else if a.page.Peek() == pageNetworks {
+				a.RefreshNetworks()
+			}
 		})
 	})
 }

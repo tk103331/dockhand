@@ -419,12 +419,12 @@ func (a *App) searchCreateHub() {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		items, err := engine.ImageSearch(ctx, term, 15)
-		a.post(func() {
-			if a.closed || seq != a.create.HubSeq {
+		task.post(func() {
+			if seq != a.create.HubSeq {
 				return
 			}
 			if err != nil {
@@ -440,19 +440,17 @@ func (a *App) searchCreateHub() {
 }
 
 func (a *App) browseVolumeSourceDir(row volumeRow) {
-	a.runAsync(func() {
+	a.runDaemonTask(func(task daemonTask) {
 		paths, err := a.openDialog(mygo.OpenDialogOptions{
-			Title:     "Choose host folder to mount",
+			Title:     a.tr("Choose host folder to mount"),
 			Directory: true,
 		})
 		if err != nil || len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
 			return
 		}
 		chosen := paths[0]
-		a.post(func() {
-			if !a.closed {
-				row.Source.Set(chosen)
-			}
+		task.post(func() {
+			row.Source.Set(chosen)
 		})
 	})
 }
@@ -632,12 +630,12 @@ func (a *App) createContainer() {
 	a.invalidate()
 
 	engine := a.engine
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), createTimeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, createTimeout)
 		defer cancel()
 		res, err := engine.ContainerCreate(ctx, spec)
-		a.post(func() {
-			if a.closed || gen != a.createGen {
+		task.post(func() {
+			if gen != a.createGen {
 				return
 			}
 			ff := &a.create
@@ -676,7 +674,7 @@ func (a *App) createContainer() {
 				})
 				return
 			}
-			a.notice.Set(notice{text: "Created container " + title + "."})
+			a.notice.Set(notice{text: a.trf("Created container %s.", title)})
 		})
 	})
 }
@@ -696,7 +694,7 @@ func (a *App) createDialog() {
 		panel.Label(tr(lang, "Run container")).Style(style.Width(640), style.MaxWidth(720), style.Padding(16, 18), style.Gap(10))
 
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
-			typography.Heading(tr(lang, "Run container"), 4).Style(style.SingleLine(true))
+			pageHeading(tr(lang, "Run container"), "box")
 			ui.Spacer()
 			button.IconButton(tr(lang, "Close"), "x", a.closeCreateForm).Key("create-close").Disabled(f.Running).
 				Style(style.Size(24), style.BorderWidth(0), style.Background(style.Transparent), style.TextColor(style.Palette.TextMuted))
@@ -750,7 +748,7 @@ func (a *App) createDialog() {
 
 		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
 			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(48)).Children(func() {
-				ui.Text(f.Err).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
+				ui.Text(func() string { return tr(lang, f.Err.Get()) }).Style(style.FontSize(12), style.TextColor(style.Palette.Danger), style.Width(style.Fill), style.LineHeight(1.35))
 			})
 		})
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
@@ -870,7 +868,7 @@ func (a *App) createHubImagePicker() {
 		case LoadLoading:
 			typography.Caption(tr(lang, "Searching Docker Hub…"))
 		case LoadError:
-			ui.Text(hubErr).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
+			ui.Text(tr(lang, hubErr)).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
 		case LoadLoaded:
 			if len(results) == 0 {
 				typography.Caption(tr(lang, "No Docker Hub images found."))
@@ -903,7 +901,7 @@ func (a *App) createHubImagePicker() {
 			})
 		default:
 			if hubErr != "" {
-				ui.Text(hubErr).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
+				ui.Text(tr(lang, hubErr)).Style(style.FontSize(11.5), style.TextColor(style.Palette.Danger))
 			} else {
 				typography.Caption(tr(lang, "Search Docker Hub to select an image."))
 			}

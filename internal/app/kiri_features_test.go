@@ -477,7 +477,7 @@ func TestStorageViewAndThemeToggle(t *testing.T) {
 	a.navigate(pageStorage)
 	tt.Frame()
 
-	for _, want := range []string{"Storage", "Disk usage", "Docker daemon", "Kiri Linux", "6.18.0", "overlay2", "Build cache"} {
+	for _, want := range []string{"System", "Disk usage", "Docker daemon", "Kiri Linux", "6.18.0", "overlay2", "Build cache"} {
 		if !tt.HasText(want) {
 			t.Errorf("storage view missing %q; texts: %v", want, tt.Texts())
 		}

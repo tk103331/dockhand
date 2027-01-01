@@ -3,15 +3,12 @@ package app
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"sort"
 	"strings"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
-	"github.com/ELY-Open-Source/CrychicUI/data"
 	"github.com/ELY-Open-Source/CrychicUI/display"
-	"github.com/ELY-Open-Source/CrychicUI/feedback"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/overlay"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
@@ -111,6 +108,7 @@ func (a *App) filteredImageRows() []imageRow {
 			}
 		}
 		if q == "" ||
+			strings.Contains(strings.ToLower(r.ref), q) ||
 			strings.Contains(strings.ToLower(r.repo), q) ||
 			strings.Contains(strings.ToLower(r.tag), q) ||
 			strings.Contains(strings.ToLower(r.img.ID), q) {
@@ -123,17 +121,18 @@ func (a *App) filteredImageRows() []imageRow {
 // imagesView draws the image list with filter, usage filter, load, prune and pull dialog trigger.
 func (a *App) imagesView() {
 	lang := a.lang.Peek()
-	a.listToolbar("Images", a.imageFilter, a.imagesState, a.RefreshImages, func() {
+	a.listToolbar("Images", "layers", a.imageFilter, a.imagesState, a.RefreshImages, func() {
 		translatedDropdown("Image usage", imageUsageFilterOptions, a.imageUsageFilter, lang, nil).
 			Key("images-usage-filter").
 			Style(s.Width(92), s.MinWidth(80), s.Height(30), s.Padding(2, 6))
+	}, func() {
 		button.LoadingButton(tr(lang, "Load .tar"), a.imgTransferBusy, a.loadImageTar).Key("images-load").Disabled(a.imgTransferBusy)
-		button.LoadingButton(tr(lang, "Prune"), a.pruning, a.askPruneImages).Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded })
+		button.LoadingButton(tr(lang, "Prune"), a.pruning, a.askPruneImages).Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded || len(a.images.Get()) == 0 })
 		button.Solid(tr(lang, "Pull image"), a.openPullDialog).Key("images-open-pull")
 	})
 	a.pullStatusBanner()
 
-	compact := compactWindow()
+	compact := compactTable()
 	ui.Dynamic(func() {
 		switch a.imagesState.Get() {
 		case LoadIdle:
@@ -165,14 +164,19 @@ func (a *App) imageTable(compact bool) {
 		}
 	}
 	var totalBytes int64
-	for _, im := range allImgs {
-		if im.Size > 0 {
-			totalBytes += im.Size
-		}
-	}
+	// Several visible tags may point to the same image.
+	seen := make(map[string]bool, len(rows))
 	visibleRefs := make([]string, len(rows))
 	for i, r := range rows {
 		visibleRefs[i] = r.ref
+		id := r.img.ID
+		if id == "" {
+			id = r.ref
+		}
+		if !seen[id] && r.img.Size > 0 {
+			totalBytes += r.img.Size
+			seen[id] = true
+		}
 	}
 	extraMeta := ""
 	if totalBytes > 0 {
@@ -184,22 +188,21 @@ func (a *App) imageTable(compact bool) {
 		a.selectedImages,
 		label,
 		extraMeta,
-		func() int { return len(a.selectedImageRefs()) },
 		a.bulkImgBusy,
 		"Removing selected images…",
 		func() {
-			button.Destructive(tr(lang, "Remove selected"), a.askBulkRemoveImages).Key("bulk-img-remove").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 10), s.FontSize(11.5))
-			button.Ghost(tr(lang, "Clear"), func() { a.selectedImages.Set(map[string]bool{}) }).Key("bulk-img-clear").Style(s.Height(26), s.AlignSelf(s.Center), s.Padding(2, 8), s.FontSize(11.5))
+			bulkAction(tr(lang, "Remove selected"), "trash-2", "bulk-img-remove", true, a.askBulkRemoveImages)
+			bulkAction(tr(lang, "Clear selection"), "x", "bulk-img-clear", false, func() { a.selectedImages.Set(map[string]bool{}) })
 		},
 	)
 
 	if total == 0 {
-		feedback.EmptyState("layers", tr(lang, "No images"), tr(lang, "Enter an image reference above and choose Pull."), "", nil)
+		listEmpty("layers", tr(lang, "No images"), tr(lang, "Pull an image or load a local archive."), "", nil)
 		return
 	}
 
 	if len(rows) == 0 {
-		feedback.EmptyState("search", tr(lang, "No images match the filter."), "", tr(lang, "Clear filter"), func() {
+		listEmpty("search", tr(lang, "No images match the filter."), "", tr(lang, "Clear filter"), func() {
 			a.imageFilter.Set("")
 			a.imageUsageFilter.Set(imgFilterAll)
 		})
@@ -207,10 +210,10 @@ func (a *App) imageTable(compact bool) {
 	}
 
 	repoMin := float32(140)
-	tagWidth, statusWidth, idWidth, sizeWidth, createdWidth, actionsWidth := float32(94), float32(76), float32(92), float32(80), float32(146), float32(138)
+	tagWidth, statusWidth, idWidth, sizeWidth, createdWidth, actionsWidth := float32(94), float32(84), float32(112), float32(84), tableTimeWidth, float32(80)
 	if compact {
 		repoMin = 78
-		tagWidth, statusWidth, idWidth, sizeWidth, createdWidth, actionsWidth = 58, 62, 74, 66, 72, 78
+		tagWidth, statusWidth, idWidth, sizeWidth, createdWidth, actionsWidth = 70, 84, 112, 80, 72, 80
 	}
 	cols := []ui.TableColumn{
 		{Title: tr(lang, "Repository"), ID: "repo", MinWidth: repoMin, Sortable: true},
@@ -221,7 +224,7 @@ func (a *App) imageTable(compact bool) {
 		{Title: tr(lang, "Created"), ID: "created", Width: createdWidth, Sortable: true},
 		{Title: tr(lang, "Actions"), ID: "actions", Width: actionsWidth, Fixed: true},
 	}
-	data.DataTable("Images", rows, func(r imageRow) string { return r.ref }, cols, func(r imageRow, col int) {
+	appTable("Images", a.listScroll[pageImages], rows, func(r imageRow) string { return r.ref }, cols, func(r imageRow, col int) {
 		switch col {
 		case 0:
 			row := r
@@ -234,21 +237,21 @@ func (a *App) imageTable(compact bool) {
 						glyph = "square-check"
 						col = s.Palette.Accent
 					}
-					button.IconButton("Select "+row.ref, glyph, func() { a.toggleImageSelected(row.ref) }).
+					button.IconButton(fmt.Sprintf(tr(lang, "Select %s"), row.ref), glyph, func() { a.toggleImageSelected(row.ref) }).
 						Key("img-sel:"+row.ref).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(col))
 				})
 				button.Ghost(row.repo, func() { a.openImage(row) }).
-					Key("img-open:"+row.ref).Label("Inspect "+row.ref).
-					Style(s.Height(24), s.Padding(1, 3), s.NoShrink(false), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.Grow(1), s.Basis(0), s.Overflow(s.ClipX)).
-					Tooltip("Inspect " + row.ref)
+					Key("img-open:"+row.ref).Label(fmt.Sprintf(tr(lang, "Inspect %s"), row.ref)).
+					Style(s.Height(24), s.Padding(1, 3), s.Justify(s.Start), s.NoShrink(false), s.FontWeight(550), s.TextColor(s.Palette.Accent), s.Grow(1), s.Basis(0), s.Overflow(s.ClipX)).
+					Tooltip(fmt.Sprintf(tr(lang, "Inspect %s"), row.ref))
 			})
 		case 1:
 			ui.Text(r.tag).Style(s.FontSize(12), s.SingleLine(true), s.Ellipsis("…")).Tooltip(r.tag)
 		case 2:
 			if imageRowInUse(ctrs, r) {
-				display.Badge(tr(lang, "In Use"), display.BadgeOptions{Variant: display.BadgeSuccess}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+				statusTag(tr(lang, "In Use"), display.BadgeSuccess)
 			} else {
-				display.Badge(tr(lang, "Unused"), display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.AlignSelf(s.Center), s.Padding(1, 6))
+				statusTag(tr(lang, "Unused"), display.BadgeNeutral)
 			}
 		case 3:
 			id := shortImageID(r.img.ID)
@@ -256,22 +259,21 @@ func (a *App) imageTable(compact bool) {
 		case 4:
 			ui.Text(formatBytes(r.img.Size)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 		case 5:
-			created := formatUnix(r.img.Created)
-			ui.Text(created).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(created)
+			tableTimestamp(formatUnix(r.img.Created))
 		case 6:
 			ui.Dynamic(func() {
 				if pending := a.pendingImg.Get()[r.ref]; pending != "" {
-					ui.Text(pending+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.Text(tr(a.lang.Peek(), pending)+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					return
 				}
 				ref := r.ref
 				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					a.actionButton(compact, "Run", "img-run:"+ref, func() { a.openCreateFormWithImage(ref) })
-					a.actionButton(compact, actionRemove, "img-remove:"+ref, func() { a.askRemoveImage(ref) })
+					a.actionButton("Run", "img-run:"+ref, func() { a.openCreateFormWithImage(ref) })
+					a.actionButton(actionRemove, "img-remove:"+ref, func() { a.askRemoveImage(ref) })
 				})
 			})
 		}
-	}, data.DataTableOptions[string]{Sort: a.imageSort}).Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
+	}, a.imageSort, a.activeImageRow, a.openImage, "created").Style(s.Grow(1), s.Basis(0), s.MinHeight(0))
 }
 
 func (a *App) sortedImageRows(rows []imageRow) []imageRow {
@@ -281,6 +283,9 @@ func (a *App) sortedImageRows(rows []imageRow) []imageRow {
 	}
 	out := append([]imageRow(nil), rows...)
 	sort.SliceStable(out, func(i, j int) bool {
+		if ord.Descending {
+			i, j = j, i
+		}
 		var less bool
 		switch ord.Column {
 		case "repo":
@@ -293,9 +298,6 @@ func (a *App) sortedImageRows(rows []imageRow) []imageRow {
 			less = out[i].img.Created < out[j].img.Created
 		default:
 			return false
-		}
-		if ord.Descending {
-			return !less
 		}
 		return less
 	})
@@ -318,7 +320,7 @@ func (a *App) selectedImageRefs() []string {
 		return nil
 	}
 	var out []string
-	for _, r := range imageRowsOf(a.images.Get()) {
+	for _, r := range a.filteredImageRows() {
 		if sel[r.ref] {
 			out = append(out, r.ref)
 		}
@@ -332,59 +334,26 @@ func (a *App) askBulkRemoveImages() {
 		return
 	}
 	a.confirm.Set(&Confirm{
-		Title:       fmt.Sprintf("Remove %s?", plural(len(refs), "image", "images")),
+		Title:       fmt.Sprintf(a.tr("Remove %s?"), trPlural(a.lang.Peek(), len(refs), "image", "images", "个镜像")),
 		Body:        "Selected images will be untagged and deleted unless used by a container.",
 		Buttons:     []string{"Cancel", "Remove"},
 		Destructive: true,
-		OnConfirm:   a.bulkRemoveImages,
+		OnConfirm:   func() { a.removeSelectedImages(refs) },
 	})
 }
 
 func (a *App) bulkRemoveImages() {
-	if a.bulkImgBusy.Get() || a.engine == nil {
-		return
-	}
-	refs := a.selectedImageRefs()
-	if len(refs) == 0 {
-		return
-	}
-	a.bulkImgBusy.Set(true)
-	a.notice.Set(notice{})
-	engine := a.engine
-	timeout := a.timeout
-	a.runAsync(func() {
-		var failed int
-		var lastErr error
-		for _, ref := range refs {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			err := engine.RemoveImage(ctx, ref, docker.ImageRemoveOptions{})
-			cancel()
-			if err != nil {
-				failed++
-				lastErr = err
-			}
-		}
-		a.post(func() {
-			if a.closed {
-				return
-			}
-			a.bulkImgBusy.Set(false)
-			a.selectedImages.Set(map[string]bool{})
-			if failed > 0 {
-				a.noteDaemonError(lastErr)
-				a.notice.Set(notice{text: fmt.Sprintf("Could not remove %d of %s: %s", failed, plural(len(refs), "image", "images"), docker.UserMessage(lastErr)), err: true})
-			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Removed %s.", plural(len(refs), "image", "images"))})
-			}
-			a.RefreshImages()
-		})
-	})
+	a.removeSelectedImages(a.selectedImageRefs())
+}
+
+func (a *App) removeSelectedImages(refs []string) {
+	a.runBatch(pageImages, actionRemove, refs)
 }
 
 // askRemoveImage opens a confirmation before removing an image.
 func (a *App) askRemoveImage(ref string) {
 	a.confirm.Set(&Confirm{
-		Title:       fmt.Sprintf("Remove image %q?", ref),
+		Title:       fmt.Sprintf(a.tr("Remove image %q?"), ref),
 		Body:        "The image is untagged and its layers are deleted unless another tag or container uses them.",
 		Buttons:     []string{"Cancel", "Remove"},
 		Destructive: true,
@@ -398,7 +367,7 @@ func (a *App) removeImage(ref string) {
 		return
 	}
 	if a.engine == nil {
-		a.notice.Set(notice{text: "Docker is not configured: no engine is available.", err: true})
+		a.notice.Set(notice{text: a.tr("Docker is not configured: no engine is available."), err: true})
 		return
 	}
 	updateMap(a.pendingImg, func(m map[string]string) { m[ref] = "Removing" })
@@ -407,20 +376,22 @@ func (a *App) removeImage(ref string) {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		err := engine.RemoveImage(ctx, ref, docker.ImageRemoveOptions{})
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		task.post(func() {
 			updateMap(a.pendingImg, func(m map[string]string) { delete(m, ref) })
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice.Set(notice{text: fmt.Sprintf("Could not remove image %s: %s", ref, docker.UserMessage(err)), err: true})
+				a.notice.Set(notice{text: a.trf("Could not remove image %s: %s", ref, docker.UserMessage(err)), err: true})
 			} else {
-				a.notice.Set(notice{text: "Removed image " + ref + "."})
+				if a.page.Peek() == pageImageDetail && a.imgDetail.Ref.Peek() == ref {
+					a.leavePage()
+					a.page.Set(pageImages)
+					a.sidebarSel.Set(string(pageImages))
+				}
+				a.notice.Set(notice{text: a.trf("Removed image %s.", ref)})
 			}
 			a.RefreshImages()
 		})
@@ -436,6 +407,7 @@ func (a *App) askPruneImages() {
 		Title:       "Prune unused images?",
 		Body:        "Removes dangling images that no container uses. This cannot be undone.",
 		Buttons:     []string{"Cancel", "Prune"},
+		DaemonWide:  true,
 		Destructive: true,
 		OnConfirm:   a.pruneImages,
 	})
@@ -447,7 +419,7 @@ func (a *App) pruneImages() {
 		return
 	}
 	if a.engine == nil {
-		a.notice.Set(notice{text: "Docker is not configured: no engine is available.", err: true})
+		a.notice.Set(notice{text: a.tr("Docker is not configured: no engine is available."), err: true})
 		return
 	}
 	a.pruning.Set(true)
@@ -456,22 +428,19 @@ func (a *App) pruneImages() {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		res, err := engine.PruneImages(ctx)
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		task.post(func() {
 			a.pruning.Set(false)
 			if err != nil {
 				a.noteDaemonError(err)
-				a.notice.Set(notice{text: "Could not prune images: " + docker.UserMessage(err), err: true})
+				a.notice.Set(notice{text: a.trf("Could not prune images: %s", docker.UserMessage(err)), err: true})
 			} else if res.Deleted == 0 {
-				a.notice.Set(notice{text: "No unused images to prune."})
+				a.notice.Set(notice{text: a.tr("No unused images to prune.")})
 			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Pruned %s, reclaimed %s.", plural(res.Deleted, "image", "images"), formatBytes(int64(res.Reclaimed)))})
+				a.notice.Set(notice{text: a.trf("Pruned %s, reclaimed %s.", trPlural(a.lang.Peek(), res.Deleted, "image", "images", "个镜像"), formatBytes(int64(res.Reclaimed)))})
 			}
 			a.RefreshImages()
 		})
@@ -486,7 +455,8 @@ const (
 
 // openImage opens the Image Detail view and loads its inspect metadata and layer history.
 func (a *App) openImage(r imageRow) {
-	a.stopPull()
+	a.leavePage()
+	a.detailRevision.Set(a.detailRevision.Peek() + 1)
 	d := &a.imgDetail
 	d.Tab.Set(imgTabInfo)
 	d.Ref.Set(r.ref)
@@ -495,22 +465,41 @@ func (a *App) openImage(r imageRow) {
 	d.History.Set(nil)
 	d.Err.Set("")
 	d.ErrKind.Set(docker.Kind(""))
-	a.prepareImageFiles(r.img.ID, r.ref)
+	a.syncImageFiles(true)
 	a.page.Set(pageImageDetail)
 	a.sidebarSel.Set(string(pageImageDetail))
 	a.notice.Set(notice{})
 	a.refreshImageDetail()
 }
 
-func (a *App) prepareImageFiles(imgID, ref string) {
+// Image files come from a live container. Keep using it across list refreshes
+// until it stops, even if a newer container uses the same image.
+func (a *App) syncImageFiles(opening bool) {
+	d := &a.imgDetail
+	f := &d.files
 	cid := ""
-	for _, ct := range imageUsers(a.containers.Peek(), imgID, ref) {
-		if ct.State == container.StateRunning {
+	for _, ct := range imageUsers(a.containers.Peek(), d.ID.Peek(), d.Ref.Peek()) {
+		if ct.State != container.StateRunning {
+			continue
+		}
+		if !opening && ct.ID == f.ContainerID.Peek() {
+			return
+		}
+		if cid == "" {
 			cid = ct.ID
-			break
 		}
 	}
-	a.imgDetail.files.reset(cid, "/", "")
+	if !opening && cid == f.ContainerID.Peek() {
+		return
+	}
+	filter := f.Filter.Peek()
+	f.reset(cid, "/", "")
+	if !opening {
+		f.Filter.Set(filter)
+		if d.Tab.Peek() == imgTabFiles {
+			a.loadResourceFiles(f, "/")
+		}
+	}
 }
 
 func (a *App) backToImages() {
@@ -570,11 +559,15 @@ func (a *App) refreshImageDetail() {
 	})
 }
 
-// imageUsers returns the containers whose ImageID or Image matches imgID/ref.
+// Prefer immutable IDs when available. A tag can move to another image.
 func imageUsers(containers []container.Summary, imgID, ref string) []container.Summary {
 	var out []container.Summary
 	for _, ct := range containers {
-		if (imgID != "" && ct.ImageID == imgID) || (ref != "" && ct.Image == ref) {
+		matches := ref != "" && ct.Image == ref
+		if imgID != "" && ct.ImageID != "" {
+			matches = ct.ImageID == imgID
+		}
+		if matches {
 			out = append(out, ct)
 		}
 	}
@@ -598,41 +591,28 @@ func (a *App) imageDetailView() {
 	d := &a.imgDetail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
 		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToImages)
-		typography.Heading(d.Ref, 3).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.Ref)
-		ui.Spacer()
+		detailHeading(d.Ref, "layers")
 		button.Solid(tr(lang, "Run"), func() { a.openCreateFormWithImage(d.Ref.Get()) }).Key("img-detail-run")
 		ui.Show(func() bool {
 			r := d.Ref.Get()
 			return r != "" && !strings.HasPrefix(r, "sha256:") && !strings.HasPrefix(r, "<none>")
 		}, func() {
-			button.IconLabel(tr(lang, "Pull update"), "download", func() {
+			secondaryAction(tr(lang, "Pull update"), "download", "img-detail-pull", func() {
 				ref := d.Ref.Get()
 				a.backToImages()
 				a.pullRef.Set(ref)
 				a.pullImage()
-			}).Key("img-detail-pull")
+			})
 		})
-		button.IconLabel(tr(lang, "Tag"), "tag", func() { a.openImageTagForm(d.Ref.Get()) }).Key("img-detail-tag")
-		button.IconLabel(tr(lang, "Save .tar"), "save", func() { a.saveImageTar(d.Ref.Get()) }).Key("img-detail-save").Disabled(a.imgTransferBusy)
-		button.RefreshButton(tr(lang, "Refresh"), func() bool { return d.State.Get() == LoadLoading }, a.refreshImageDetail)
+		secondaryAction(tr(lang, "Add tag"), "tag", "img-detail-tag", func() { a.openImageTagForm(d.Ref.Get()) })
+		button.IconButton(tr(lang, "Save .tar"), "save", func() { a.saveImageTar(d.Ref.Get()) }).Key("img-detail-save").Tooltip(tr(lang, "Save .tar")).Style(s.Size(29)).Disabled(a.imgTransferBusy)
+		refreshButton(lang, func() bool { return d.State.Get() == LoadLoading }, a.refreshImageDetail)
 	})
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 		typography.Caption(func() string { return tr(lang, "Image") + " " + shortImageID(d.ID.Get()) }).Style(s.SingleLine(true))
 		ui.Spacer()
 		button.CopyButton(tr(lang, "Copy ID"), d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-		a.actionButton(false, actionRemove, "img-detail-remove", func() {
-			ref := d.Ref.Get()
-			a.confirm.Set(&Confirm{
-				Title:       fmt.Sprintf("Remove image %q?", ref),
-				Body:        "The image is untagged and its layers are deleted unless another tag or container uses them.",
-				Buttons:     []string{"Cancel", "Remove"},
-				Destructive: true,
-				OnConfirm: func() {
-					a.removeImage(ref)
-					a.backToImages()
-				},
-			})
-		})
+		a.actionButton(actionRemove, "img-detail-remove", func() { a.askRemoveImage(d.Ref.Get()) }).Disabled(func() bool { return a.pendingImg.Get()[d.Ref.Get()] != "" })
 	})
 
 	ui.Dynamic(func() {
@@ -897,7 +877,7 @@ func (a *App) imageLayersSection() {
 		ins := d.Inspect.Get()
 		lang := a.lang.Get()
 		if len(hist) == 0 {
-			feedback.EmptyState("layers", tr(lang, "No layer history"), tr(lang, "The daemon did not report history for this image."), "", nil)
+			listEmpty("layers", tr(lang, "No layer history"), tr(lang, "The daemon did not report history for this image."), "", nil)
 			return
 		}
 		sp := splitImageLayers(hist)
@@ -1093,12 +1073,12 @@ func (a *App) tagImage() {
 
 	engine := a.engine
 	timeout := a.timeout
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.runDaemonTask(func(task daemonTask) {
+		ctx, cancel := context.WithTimeout(task.ctx, timeout)
 		defer cancel()
 		err := engine.ImageTag(ctx, src, dst)
-		a.post(func() {
-			if a.closed || gen != a.imgTagGen {
+		task.post(func() {
+			if gen != a.imgTagGen {
 				return
 			}
 			f.Running.Set(false)
@@ -1109,7 +1089,7 @@ func (a *App) tagImage() {
 			}
 			f.Open.Set(false)
 			f.Err.Set("")
-			a.notice.Set(notice{text: fmt.Sprintf("Tagged %s as %s.", src, dst)})
+			a.notice.Set(notice{text: a.trf("Tagged %s as %s.", src, dst)})
 			a.RefreshImages()
 			if a.page.Get() == pageImageDetail {
 				a.refreshImageDetail()
@@ -1136,11 +1116,11 @@ func (a *App) imageTagDialog() {
 			})
 		})
 		ui.Show(func() bool { return f.Err.Get() != "" }, func() {
-			ui.Text(f.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
+			ui.Text(func() string { return tr(lang, f.Err.Get()) }).Style(s.FontSize(12), s.TextColor(s.Palette.Danger), s.Width(s.Fill), s.LineHeight(1.35))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
 			button.Ghost(tr(lang, "Cancel"), a.closeImageTagForm).Key("img-tag-cancel").Disabled(f.Running)
-			button.LoadingButton(tr(lang, "Tag"), f.Running, a.tagImage).Key("img-tag-submit").Disabled(f.Running)
+			button.LoadingButton(tr(lang, "Add tag"), f.Running, a.tagImage).Key("img-tag-submit").Disabled(f.Running)
 		})
 	})
 }
@@ -1152,56 +1132,36 @@ func (a *App) saveImageTar(ref string) {
 	safeName := strings.NewReplacer("/", "_", ":", "_").Replace(ref) + ".tar"
 	a.imgTransferBusy.Set(true)
 	engine := a.engine
-	a.runAsync(func() {
+	a.runDaemonTask(func(task daemonTask) {
 		dst, err := a.saveDialog(mygo.SaveDialogOptions{
-			Title:       "Save image archive",
+			Title:       a.tr("Save image archive"),
 			DefaultPath: safeName,
 		})
 		if err != nil || strings.TrimSpace(dst) == "" {
-			a.post(func() {
-				if !a.closed {
-					a.imgTransferBusy.Set(false)
-					if err != nil {
-						a.notice.Set(notice{text: "Could not open save dialog: " + err.Error(), err: true})
-					}
+			task.post(func() {
+				a.imgTransferBusy.Set(false)
+				if err != nil {
+					a.notice.Set(notice{text: a.trf("Could not open save dialog: %s", err), err: true})
 				}
 			})
 			return
 		}
-		rc, err := engine.ImageSave(context.Background(), []string{ref})
+		rc, err := engine.ImageSave(task.ctx, []string{ref})
 		if err != nil {
-			a.post(func() {
-				if !a.closed {
-					a.imgTransferBusy.Set(false)
-					a.notice.Set(notice{text: "Could not export image: " + docker.UserMessage(err), err: true})
-				}
+			task.post(func() {
+				a.imgTransferBusy.Set(false)
+				a.notice.Set(notice{text: a.trf("Could not export image: %s", docker.UserMessage(err)), err: true})
 			})
 			return
 		}
 		defer func() { _ = rc.Close() }()
-		f, createErr := os.Create(dst)
-		var written int64
-		var writeErr error
-		if createErr != nil {
-			writeErr = createErr
-		} else {
-			written, writeErr = io.Copy(f, rc)
-			if cerr := f.Close(); writeErr == nil {
-				writeErr = cerr
-			}
-			if writeErr != nil {
-				_ = os.Remove(dst)
-			}
-		}
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		written, writeErr := saveExport(task.ctx, dst, rc)
+		task.post(func() {
 			a.imgTransferBusy.Set(false)
 			if writeErr != nil {
-				a.notice.Set(notice{text: "Could not save image archive: " + writeErr.Error(), err: true})
+				a.notice.Set(notice{text: a.trf("Could not save image archive: %s", writeErr), err: true})
 			} else {
-				a.notice.Set(notice{text: fmt.Sprintf("Saved %s (%s) to %s.", ref, formatBytes(written), dst)})
+				a.notice.Set(notice{text: a.trf("Saved %s (%s) to %s.", ref, formatBytes(written), dst)})
 			}
 		})
 	})
@@ -1213,47 +1173,40 @@ func (a *App) loadImageTar() {
 	}
 	a.imgTransferBusy.Set(true)
 	engine := a.engine
-	a.runAsync(func() {
+	a.runDaemonTask(func(task daemonTask) {
 		paths, err := a.openDialog(mygo.OpenDialogOptions{
-			Title: "Load image archive (.tar)",
+			Title: a.tr("Load image archive (.tar)"),
 		})
 		if err != nil || len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
-			a.post(func() {
-				if !a.closed {
-					a.imgTransferBusy.Set(false)
-					if err != nil {
-						a.notice.Set(notice{text: "Could not open file dialog: " + err.Error(), err: true})
-					}
+			task.post(func() {
+				a.imgTransferBusy.Set(false)
+				if err != nil {
+					a.notice.Set(notice{text: a.trf("Could not open file dialog: %s", err), err: true})
 				}
 			})
 			return
 		}
 		f, openErr := os.Open(paths[0])
 		if openErr != nil {
-			a.post(func() {
-				if !a.closed {
-					a.imgTransferBusy.Set(false)
-					a.notice.Set(notice{text: "Could not open archive: " + openErr.Error(), err: true})
-				}
+			task.post(func() {
+				a.imgTransferBusy.Set(false)
+				a.notice.Set(notice{text: a.trf("Could not open archive: %s", openErr), err: true})
 			})
 			return
 		}
-		msg, loadErr := engine.ImageLoad(context.Background(), f)
+		msg, loadErr := engine.ImageLoad(task.ctx, f)
 		_ = f.Close()
-		a.post(func() {
-			if a.closed {
-				return
-			}
+		task.post(func() {
 			a.imgTransferBusy.Set(false)
 			if loadErr != nil {
 				a.noteDaemonError(loadErr)
-				a.notice.Set(notice{text: "Could not load image archive: " + docker.UserMessage(loadErr), err: true})
+				a.notice.Set(notice{text: a.trf("Could not load image archive: %s", docker.UserMessage(loadErr)), err: true})
 				return
 			}
 			if msg == "" {
 				msg = "Loaded image archive."
 			}
-			a.notice.Set(notice{text: msg})
+			a.notice.Set(notice{text: a.tr(msg)})
 			a.RefreshImages()
 		})
 	})

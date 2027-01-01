@@ -1,62 +1,147 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320">
   <!--
-    Dockhand horizontal lockup (white wordmark, for dark backgrounds).
-
-    Icon: the app icon at 256×256, scaled from the 1024 frame by 0.25 and
-    placed at (40, 32). Wordmark: "Dockhand" set in the system heavy sans
-    stack, optically centred on the icon.
+    Dockhand horizontal lockup (light wordmark, for dark backgrounds).
   -->
   <defs>
-    <linearGradient id="brand" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#1a8cec"/>
-      <stop offset="1" stop-color="#0c57a9"/>
+    <linearGradient id="bg" x1="220" y1="100" x2="820" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1769E0"/>
+      <stop offset="0.48" stop-color="#0D3E99"/>
+      <stop offset="1" stop-color="#07193D"/>
     </linearGradient>
-    <radialGradient id="sheen" cx="512" cy="210" r="580" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.24"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    <radialGradient id="topGlow" cx="512" cy="190" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5CE1FF" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#258CF4" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#07193D" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="floor" x1="512" y1="520" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#042e63" stop-opacity="0"/>
-      <stop offset="1" stop-color="#042e63" stop-opacity="0.28"/>
+    <radialGradient id="floorGlow" cx="512" cy="790" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#07193D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="512" y1="104" x2="512" y2="920" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="0.35" stop-color="#BAE6FD" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0.06"/>
     </linearGradient>
+    <linearGradient id="baseTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E5F1FF"/>
+    </linearGradient>
+    <linearGradient id="baseLeft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#DCEEFF"/>
+      <stop offset="1" stop-color="#B6D7FA"/>
+    </linearGradient>
+    <linearGradient id="baseRight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#A8CEF7"/>
+      <stop offset="1" stop-color="#7EB1EB"/>
+    </linearGradient>
+    <linearGradient id="heroTop" x1="377" y1="304" x2="647" y2="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A5F3FC"/>
+      <stop offset="0.55" stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="heroLeft" x1="377" y1="382" x2="512" y2="608" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="heroRight" x1="512" y1="382" x2="647" y2="608" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#10B981"/>
+      <stop offset="1" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="crane" x1="512" y1="186" x2="512" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F8FAFC"/>
+      <stop offset="1" stop-color="#BAE6FD"/>
+    </linearGradient>
+    <linearGradient id="wordAccentLight" x1="742" y1="70" x2="1060" y2="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7DD3FC"/>
+      <stop offset="1" stop-color="#34D399"/>
+    </linearGradient>
+    <filter id="stackShadow" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="22" stdDeviation="20" flood-color="#030D24" flood-opacity="0.45"/>
+    </filter>
+    <filter id="heroShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="24" stdDeviation="18" flood-color="#041538" flood-opacity="0.42"/>
+    </filter>
     <clipPath id="tile">
-      <rect x="100" y="100" width="824" height="824" rx="184"/>
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
     </clipPath>
   </defs>
 
-  <g transform="translate(40 32) scale(0.25)">
+  <g transform="translate(101 28) scale(0.258)">
     <g clip-path="url(#tile)">
-      <rect x="100" y="100" width="824" height="824" fill="url(#brand)"/>
-      <rect x="100" y="100" width="824" height="824" fill="url(#sheen)"/>
-      <rect x="100" y="100" width="824" height="824" fill="url(#floor)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#bg)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#topGlow)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#floorGlow)"/>
+      <g stroke="#7DD3FC" stroke-opacity="0.06" stroke-width="2">
+        <line x1="100" y1="680" x2="924" y2="680"/>
+        <line x1="100" y1="770" x2="924" y2="770"/>
+        <line x1="512" y1="100" x2="512" y2="924"/>
+      </g>
     </g>
-    <rect x="107" y="107" width="810" height="810" rx="177" fill="none"
-          stroke="#ffffff" stroke-opacity="0.16" stroke-width="4"/>
+    <rect x="104" y="104" width="816" height="816" rx="182" fill="none" stroke="url(#rim)" stroke-width="4"/>
 
-    <path d="M170 396 L270 326 L830 326 L730 396 Z" fill="#f2f8ff"/>
-    <path d="M730 396 L830 326 L830 656 L730 726 Z" fill="#e3eefc"/>
-    <path d="M170 396 H730 V726 H170 Z" fill="#ffffff"/>
-    <path d="M170 396 L270 326 L830 326 L830 656 L730 726 L170 726 Z"
-          fill="none" stroke="#ffffff" stroke-width="20" stroke-linejoin="round"/>
-
-    <g fill="url(#brand)">
-      <rect x="186" y="423" width="528" height="10" rx="5"/>
-      <rect x="186" y="689" width="528" height="10" rx="5"/>
-      <rect x="247" y="444" width="14" height="234" rx="7"/>
-      <rect x="309" y="444" width="14" height="234" rx="7"/>
-      <rect x="371" y="444" width="14" height="234" rx="7"/>
-      <rect x="433" y="444" width="14" height="234" rx="7"/>
-      <rect x="495" y="444" width="14" height="234" rx="7"/>
-      <rect x="557" y="444" width="14" height="234" rx="7"/>
-      <rect x="619" y="444" width="14" height="234" rx="7"/>
+    <g filter="url(#stackShadow)">
+      <g>
+        <polygon points="366,512 498,588 366,664 234,588" fill="url(#baseTop)"/>
+        <polygon points="234,588 366,664 366,808 234,732" fill="url(#baseLeft)"/>
+        <polygon points="366,664 498,588 498,732 366,808" fill="url(#baseRight)"/>
+        <g stroke="#1D5CC0" stroke-opacity="0.24" stroke-width="9" stroke-linecap="round">
+          <line x1="266" y1="636" x2="266" y2="722"/>
+          <line x1="300" y1="656" x2="300" y2="742"/>
+          <line x1="334" y1="675" x2="334" y2="761"/>
+        </g>
+        <polyline points="234,588 366,664 498,588" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="3" stroke-linejoin="round"/>
+        <line x1="366" y1="664" x2="366" y2="808" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="3"/>
+      </g>
+      <g>
+        <polygon points="658,512 790,588 658,664 526,588" fill="url(#baseTop)"/>
+        <polygon points="526,588 658,664 658,808 526,732" fill="url(#baseLeft)"/>
+        <polygon points="658,664 790,588 790,732 658,808" fill="url(#baseRight)"/>
+        <g stroke="#0C357A" stroke-opacity="0.24" stroke-width="9" stroke-linecap="round">
+          <line x1="690" y1="675" x2="690" y2="761"/>
+          <line x1="724" y1="656" x2="724" y2="742"/>
+          <line x1="758" y1="636" x2="758" y2="722"/>
+        </g>
+        <polyline points="526,588 658,664 790,588" fill="none" stroke="#FFFFFF" stroke-opacity="0.68" stroke-width="3" stroke-linejoin="round"/>
+        <line x1="658" y1="664" x2="658" y2="808" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="3"/>
+      </g>
     </g>
 
-    <circle cx="795" cy="701" r="100" fill="#08306b" fill-opacity="0.8"/>
-    <circle cx="795" cy="701" r="72" fill="#32d583"/>
+    <g fill="none" stroke="url(#crane)" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="512" y1="226" x2="512" y2="262" stroke-width="16"/>
+      <circle cx="512" cy="204" r="23" stroke-width="15"/>
+      <line x1="452" y1="262" x2="572" y2="262" stroke-width="17"/>
+      <line x1="462" y1="264" x2="420" y2="359" stroke-width="13"/>
+      <line x1="562" y1="264" x2="604" y2="359" stroke-width="13"/>
+    </g>
+
+    <g filter="url(#heroShadow)">
+      <polygon points="512,306 648,384 512,462 376,384" fill="url(#heroTop)"/>
+      <polygon points="376,384 512,462 512,608 376,530" fill="url(#heroLeft)"/>
+      <polygon points="512,462 648,384 648,530 512,608" fill="url(#heroRight)"/>
+      <g stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="9" stroke-linecap="round">
+        <line x1="410" y1="432" x2="410" y2="520"/>
+        <line x1="444" y1="452" x2="444" y2="540"/>
+        <line x1="478" y1="472" x2="478" y2="560"/>
+      </g>
+      <g stroke="#042F5C" stroke-opacity="0.22" stroke-width="9" stroke-linecap="round">
+        <line x1="546" y1="472" x2="546" y2="560"/>
+        <line x1="580" y1="452" x2="580" y2="540"/>
+        <line x1="614" y1="432" x2="614" y2="520"/>
+      </g>
+      <polyline points="376,384 512,462 648,384" fill="none" stroke="#FFFFFF" stroke-opacity="0.88" stroke-width="3.5" stroke-linejoin="round"/>
+      <line x1="512" y1="462" x2="512" y2="608" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="3.5"/>
+      <polygon points="512,306 648,384 648,530 512,608 376,530 376,384" fill="none" stroke="#E0F7FF" stroke-opacity="0.38" stroke-width="3" stroke-linejoin="round"/>
+      <circle cx="420" cy="359" r="11" fill="#FFFFFF"/>
+      <circle cx="604" cy="359" r="11" fill="#FFFFFF"/>
+    </g>
   </g>
 
-  <text x="340" y="216"
-        font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Helvetica, Arial, sans-serif"
-        font-size="160" font-weight="700" letter-spacing="-4"
-        fill="#ffffff">Dockhand</text>
+  <text x="393" y="192"
+        font-family="-apple-system, 'SF Pro Display', 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif"
+        font-size="146" font-weight="800" letter-spacing="-4.5"
+        fill="#F8FAFC">Dock<tspan dx="3" fill="url(#wordAccentLight)" font-weight="700">hand</tspan></text>
+  <text x="399" y="242"
+        font-family="-apple-system, 'SF Pro Text', 'Inter', 'Helvetica Neue', Helvetica, Arial, sans-serif"
+        font-size="25" font-weight="600" letter-spacing="6"
+        fill="#94A3B8">NATIVE DOCKER CLIENT</text>
 </svg>
