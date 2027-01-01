@@ -53,12 +53,12 @@ func (a *App) containersView() {
 			Key("containers-state-filter").
 			Style(s.Width(96), s.MinWidth(84), s.Height(30), s.Padding(2, 6))
 	}, func() {
-		button.LoadingButton(tr(lang, "Prune"), a.pruningContainers, a.askPruneContainers).
+		toolbarButton(tr(lang, "Prune"), "eraser", a.askPruneContainers).
 			Key("containers-prune").
 			Disabled(func() bool {
 				return a.pruningContainers.Get() || a.containersState.Get() != LoadLoaded || len(a.containers.Get()) == 0
 			})
-		button.Solid(tr(lang, "Run container"), a.openCreateForm).Key("run-container")
+		toolbarButton(tr(lang, "Run container"), "play", a.openCreateForm).Key("run-container")
 	})
 
 	compact := compactTable()
@@ -247,25 +247,10 @@ func (a *App) containerTable(compact bool) {
 		case 2:
 			a.stateText(ct.State)
 		case 3:
-			ui.Text(ct.Status).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ct.Status)
+			status := localizedContainerStatus(lang, ct)
+			ui.Text(status).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…")).Tooltip(status)
 		case 4:
-			ports := formatPorts(ct.Ports)
-			targetURL := containerSummaryURL(a.Host(), a.systemInfo.Peek().OperatingSystem, ct)
-			if ports != "—" && targetURL != "" {
-				u := targetURL
-				button.Ghost(ports, func() {
-					if err := a.openExternal(u); err != nil {
-						a.notice.Set(notice{text: a.trf("Could not open %s: %s", u, err.Error()), err: true})
-					}
-				}).Key("ctr-port:"+ct.ID).
-					Style(s.Height(22), s.Width(s.Fill), s.Justify(s.Start), s.Padding(0, 2), s.FontSize(12), s.TextColor(s.Palette.Accent), s.TextAlign(s.Start), s.SingleLine(true), s.Ellipsis("…")).
-					Tooltip("Open " + u + " (" + ports + ")")
-			} else {
-				el := ui.Text(ports).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
-				if ports != "—" {
-					el.Tooltip(ports)
-				}
-			}
+			a.containerPortCell("ctr-port:"+ct.ID, lang, ct)
 		case 5:
 			a.containerActionsCell(ct, false)
 		}
@@ -354,7 +339,7 @@ func (a *App) containerActionsCell(ct container.Summary, compact bool) {
 }
 
 // Keep the common actions one click away, with the same icons in detail.
-func (a *App) actionButton(label, key string, run func()) ui.Element {
+func actionGlyph(label string) string {
 	glyph := "play"
 	switch label {
 	case actionStop:
@@ -368,6 +353,10 @@ func (a *App) actionButton(label, key string, run func()) ui.Element {
 	case actionRemove:
 		glyph = "trash-2"
 	}
+	return glyph
+}
+func (a *App) actionButton(label, key string, run func()) ui.Element {
+	glyph := actionGlyph(label)
 	disp := tr(a.lang.Peek(), label)
 	btn := button.IconButton(disp, glyph, run).Style(s.Size(26, 25), s.NoShrink(true)).Tooltip(disp)
 	btn.Key(key).Style(s.BorderWidth(0), s.Background(s.Transparent))
@@ -962,4 +951,65 @@ func (a *App) updateDialog() {
 			button.LoadingButton(tr(lang, "Apply"), f.Running, a.updateContainerLimits).Key("update-submit").Disabled(f.Running)
 		})
 	})
+}
+
+func (a *App) containerPortCell(key, lang string, ct container.Summary) {
+	label := formatPorts(ct.Ports)
+	type entry struct{ label, url string }
+	var entries []entry
+	seen := make(map[string]bool, len(ct.Ports))
+	for _, port := range ct.Ports {
+		name := formatPort(port)
+		if !seen[name] {
+			seen[name] = true
+			entries = append(entries, entry{name, publishedSummaryPortURL(port)})
+		}
+	}
+
+	openURL := func(target string) {
+		if err := a.openExternal(target); err != nil {
+			a.notice.Set(notice{text: a.trf("Could not open %s: %s", target, err.Error()), err: true})
+		}
+	}
+	textStyle := s.Of(s.FontSize(12), s.SingleLine(true), s.Ellipsis("…"))
+	trigger := func(name string, run func()) ui.Element {
+		return ui.ButtonBase().Key(key).Label(name).OnClick(run).
+			Style(s.Width(s.Fill), s.MinWidth(0), s.Height(24), s.AlignSelf(s.Center), s.Align(s.Center), s.Justify(s.Start), s.Gap(4), s.TextColor(s.Palette.Accent)).
+			Children(func() {
+				ui.Text(label).Style(textStyle, s.MinWidth(0), s.Shrink(1))
+				if len(entries) > 1 {
+					ui.Icon(icon.Must("chevron-down")).Style(s.Size(12), s.NoShrink(true))
+				}
+			})
+	}
+
+	if len(entries) > 1 {
+		open := ui.NewSignal(false)
+		anchor := trigger(tr(lang, "Show ports"), func() { open.Set(!open.Peek()) })
+		ui.Popover(anchor, open, func(panel ui.Element) {
+			panel.Style(s.Width(310), s.Padding(10), s.Gap(6))
+			a.sectionHeading("Ports", "network")
+			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(240)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					for _, port := range entries {
+						if port.url == "" {
+							ui.Text(port.label).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(4, 6))
+							continue
+						}
+						button.Ghost(port.label, func() { openURL(port.url) }).
+							Label(trf(lang, "Open %s", port.url)).Tooltip(port.url).
+							Style(s.Width(s.Fill), s.Height(28), s.Justify(s.Start), s.Padding(0, 6), s.FontSize(12), s.TextColor(s.Palette.Accent))
+					}
+				})
+			})
+		}, ui.Placement{Side: ui.SideBottom, Align: s.Start})
+		return
+	}
+	if len(entries) == 1 {
+		if target := containerSummaryURL(a.Host(), a.systemInfo.Peek().OperatingSystem, ct); target != "" {
+			trigger(trf(lang, "Open %s", target), func() { openURL(target) }).Tooltip(target)
+			return
+		}
+	}
+	ui.Text(label).Style(textStyle, s.AlignSelf(s.Center), s.TextColor(s.Palette.TextMuted)).Tooltip(label)
 }

@@ -272,3 +272,16 @@ func TestCPUHistoryHoverClearsWhenPollErrorMovesPlot(t *testing.T) {
 		t.Error("sample readout remained after moving outside the stats panel")
 	}
 }
+
+func TestToolbarResponsiveLabel(t *testing.T) {
+	tt := ui.NewTester(func() { toolbarButton("Export", "download", func() {}).Key("export") }, 760, 300)
+	for _, width := range []float32{760, 1400, 760} {
+		tt.Resize(width, 300)
+		tt.Frame()
+		requireControlKey(t, tt, "export", "Export", ui.RoleButton)
+		r, ok := tt.Find("Export")
+		if !ok || (r.W > 28) != (width == 1400) {
+			t.Fatalf("toolbar at %v: %+v", width, r)
+		}
+	}
+}

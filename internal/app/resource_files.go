@@ -526,7 +526,7 @@ func (a *App) resourceFilesView(keyPrefix string, f *resourceFilesState, emptyTi
 							keyPrefix+"-entry",
 							lang,
 							r,
-							sel,
+							f.Selected,
 							false, wide,
 							func(dir string) { a.toggleResourceTreeDir(f, dir) },
 							func(dir string) { a.loadResourceFiles(f, dir) },
@@ -545,10 +545,10 @@ func (a *App) resourceFilesView(keyPrefix string, f *resourceFilesState, emptyTi
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.NoShrink(true), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 						typography.Caption(sel).Selectable().Style(s.Font("monospace"), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(sel)
 						if cid != "" {
-							button.IconButton(tr(lang, "Download"), "download", func() { a.downloadResourceFile(f, sel) }).Key(keyPrefix + "-download").Tooltip(tr(lang, "Download")).Style(s.Size(25))
+							toolbarButton(tr(lang, "Download"), "download", func() { a.downloadResourceFile(f, sel) }).Key(keyPrefix + "-download")
 						}
 						if prevLoad == LoadLoaded && prevNote == "" {
-							button.CopyButton(tr(lang, "Copy"), prevText, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+							toolbarCopy(lang, "Copy", "copy", func() string { return prevText })
 						}
 					})
 					switch prevLoad {

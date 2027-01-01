@@ -2,7 +2,9 @@ package app
 
 import (
 	"fmt"
+	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -216,21 +218,9 @@ func containerPortForwards(ns *container.NetworkSettings) []portForwardRow {
 // row: its first published TCP port, or its OrbStack domain when running on OrbStack.
 func containerSummaryURL(host, daemonOS string, ct container.Summary) string {
 	for _, p := range ct.Ports {
-		if p.PublicPort == 0 {
-			continue
+		if target := publishedSummaryPortURL(p); target != "" {
+			return target
 		}
-		if p.Type != "" && p.Type != "tcp" {
-			continue
-		}
-		h := "localhost"
-		if p.IP.IsValid() && !p.IP.IsUnspecified() {
-			h = p.IP.String()
-		}
-		scheme := "http"
-		if p.PublicPort == 443 || p.PublicPort == 8443 {
-			scheme = "https"
-		}
-		return fmt.Sprintf("%s://%s:%d", scheme, h, p.PublicPort)
 	}
 	if ct.State == container.StateRunning {
 		if doms := orbStackDomains(host, daemonOS, containerName(ct), ct.Labels); len(doms) > 0 {
@@ -238,6 +228,21 @@ func containerSummaryURL(host, daemonOS string, ct container.Summary) string {
 		}
 	}
 	return ""
+}
+
+func publishedSummaryPortURL(p container.PortSummary) string {
+	if p.PublicPort == 0 || (p.Type != "" && p.Type != "tcp") {
+		return ""
+	}
+	host := "localhost"
+	if p.IP.IsValid() && !p.IP.IsUnspecified() {
+		host = p.IP.String()
+	}
+	scheme := "http"
+	if p.PublicPort == 443 || p.PublicPort == 8443 {
+		scheme = "https"
+	}
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(int(p.PublicPort)))
 }
 
 // containerHealthInfo extracts Docker healthcheck state from container inspect.

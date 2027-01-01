@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -240,10 +239,10 @@ func (a *App) terminalSection() {
 		ui.Dynamic(func() {
 			switch {
 			case sh.err.Get() != "":
-				button.Outline(tr(lang, "Retry shell"), a.startTerminal)
+				toolbarButton(tr(lang, "Retry shell"), "terminal", a.startTerminal)
 			case sh.exit.Get() != nil:
 				ui.Textf("%s %d", tr(lang, "Exit code"), *sh.exit.Get()).Style(s.FontSize(12))
-				button.Outline(tr(lang, "New shell"), a.startTerminal)
+				toolbarButton(tr(lang, "New shell"), "terminal", a.startTerminal)
 			case sh.term.Get() != nil:
 				typography.Caption(tr(lang, "Leaving this tab closes the shell."))
 			case sh.cancel != nil:
@@ -254,7 +253,7 @@ func (a *App) terminalSection() {
 				// an inspect error); a real tab change or this button starts
 				// a new shell.
 				typography.Caption(tr(lang, "No shell is running."))
-				button.Outline(tr(lang, "Start shell"), a.startTerminal)
+				toolbarButton(tr(lang, "Start shell"), "terminal", a.startTerminal)
 			}
 		})
 	})

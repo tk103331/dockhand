@@ -65,12 +65,12 @@ func networkAddressMatches(n network.Summary, q string) bool {
 func (a *App) networksView() {
 	lang := a.lang.Peek()
 	a.listToolbar("Networks", "network", a.networkFilter, a.networksState, a.RefreshNetworks, nil, func() {
-		button.LoadingButton(tr(lang, "Prune"), a.pruningNetworks, a.askPruneNetworks).
+		toolbarButton(tr(lang, "Prune"), "eraser", a.askPruneNetworks).
 			Key("networks-prune").
 			Disabled(func() bool {
 				return a.pruningNetworks.Get() || a.networksState.Get() != LoadLoaded || !slices.ContainsFunc(a.networks.Get(), func(n network.Summary) bool { return !isBuiltinNetwork(n.Name) })
 			})
-		button.Solid(tr(lang, "Create network"), a.openNetworkCreateForm).Key("networks-create")
+		toolbarButton(tr(lang, "Create network"), "plus", a.openNetworkCreateForm).Key("networks-create")
 	})
 
 	ui.Dynamic(func() {
@@ -309,8 +309,7 @@ func (a *App) removeNetwork(id, name string) {
 			} else {
 				if a.page.Get() == pageNetworkDetail && a.netDetail.ID.Get() == id {
 					a.leavePage()
-					a.page.Set(pageNetworks)
-					a.sidebarSel.Set(string(pageNetworks))
+					a.setPage(pageNetworks)
 				}
 				a.notice.Set(notice{text: a.trf("Removed network %s.", name)})
 			}
@@ -483,16 +482,14 @@ func (a *App) openNetwork(id, name string) {
 	d.Inspect.Set(network.Inspect{})
 	d.Err.Set("")
 	d.ErrKind.Set(docker.Kind(""))
-	a.page.Set(pageNetworkDetail)
-	a.sidebarSel.Set(string(pageNetworkDetail))
+	a.setPage(pageNetworkDetail)
 	a.notice.Set(notice{})
 	a.refreshNetworkDetail()
 }
 
 func (a *App) backToNetworks() {
 	a.netDetail.Seq++
-	a.page.Set(pageNetworks)
-	a.sidebarSel.Set(string(pageNetworks))
+	a.setPage(pageNetworks)
 	a.notice.Set(notice{})
 	a.RefreshNetworks()
 }
@@ -544,7 +541,7 @@ func (a *App) networkDetailView() {
 	lang := a.lang.Peek()
 	d := &a.netDetail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToNetworks)
+		toolbarButton(tr(lang, "Back"), "arrow-left", a.backToNetworks)
 		detailHeading(d.Name, "network")
 		ui.Dynamic(func() {
 			if d.State.Get() != LoadLoaded {
@@ -554,19 +551,19 @@ func (a *App) networkDetailView() {
 			compact := compactWindow()
 			ui.Show(func() bool { return !compact.Get() }, func() {
 				if ins.Driver != "" {
-					display.Badge(ins.Driver, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(100))
+					display.Badge(ins.Driver, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(100), s.AlignSelf(s.Center))
 				}
 				if ins.Scope != "" {
-					display.Badge(ins.Scope, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(96))
+					display.Badge(ins.Scope, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(96), s.AlignSelf(s.Center))
 				}
 			})
 			if proj := strings.TrimSpace(ins.Labels[labelComposeProject]); proj != "" {
 				a.projectLink("net-detail-compose:"+proj, proj)
 			}
 		})
-		button.CopyButton(tr(lang, "Copy ID"), d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+		toolbarCopy(lang, "Copy ID", "copy", d.ID.Peek)
 		ui.Show(func() bool { return !isBuiltinNetwork(d.Name.Get()) }, func() {
-			a.actionButton(actionRemove, "net-detail-remove", func() { a.askRemoveNetwork(d.ID.Get(), d.Name.Get()) }).Disabled(func() bool { return a.pendingNetworks.Get()[d.ID.Get()] != "" })
+			a.detailAction(actionRemove, "net-detail-remove", func() { a.askRemoveNetwork(d.ID.Get(), d.Name.Get()) }).Disabled(func() bool { return a.pendingNetworks.Get()[d.ID.Get()] != "" })
 		})
 		refreshButton(lang, func() bool { return d.State.Get() == LoadLoading }, a.refreshNetworkDetail)
 	})

@@ -72,6 +72,8 @@ type Options struct {
 	Engine docker.Engine
 	// Version is shown in the status bar.
 	Version string
+	// CheckForUpdates opens the updater when the title-bar indicator is clicked.
+	CheckForUpdates func()
 	// Icon is the optional PNG used for the Dock or window icon.
 	Icon []byte
 	// RuntimeOS is the GOOS the app runs on ("darwin", "windows", ...).
@@ -228,7 +230,8 @@ type volumeRow struct {
 type createForm struct {
 	Open          *ui.Signal[bool]
 	Image         *ui.Signal[string]
-	ImagePicker   *ui.Signal[string] // "", "local", "hub"
+	LocalOpen     *ui.Signal[bool]
+	HubOpen       *ui.Signal[bool]
 	HubQuery      *ui.Signal[string]
 	HubResults    *ui.Signal[[]registry.SearchResult]
 	HubState      *ui.Signal[LoadState]
@@ -258,7 +261,8 @@ func newCreateForm() createForm {
 	return createForm{
 		Open:          ui.NewSignal(false),
 		Image:         ui.NewSignal(""),
-		ImagePicker:   ui.NewSignal(""),
+		LocalOpen:     ui.NewSignal(false),
+		HubOpen:       ui.NewSignal(false),
 		HubQuery:      ui.NewSignal(""),
 		HubResults:    ui.NewSignalFunc([]registry.SearchResult(nil), nil),
 		HubState:      ui.NewSignal(LoadIdle),
@@ -522,6 +526,8 @@ type App struct {
 	daemonCtx        context.Context
 	cancelDaemon     context.CancelFunc
 	version          string
+	availableUpdate  *ui.Signal[string]
+	checkForUpdates  func()
 	icon             []byte
 	logoBitmap       *ui.Bitmap
 	runtimeOS        string
@@ -542,10 +548,7 @@ type App struct {
 
 	page           *ui.Signal[Page]
 	detailRevision *ui.Signal[int]
-	// sidebarSel is the sidebar's selected value, kept in sync with page. The
-	// sidebar's items are string page values, so it needs its own string
-	// signal; pageDetail ("detail") matches no item, which is what lets a click
-	// on "Containers" navigate back from the detail view.
+	// sidebarSel tracks the top-level menu for the current page.
 	sidebarSel    *ui.Signal[string]
 	confirm       *ui.Signal[*Confirm]
 	notice        *ui.Signal[notice]
@@ -661,13 +664,14 @@ type App struct {
 	netConnectSeq    int
 
 	// Storage / System state.
-	systemInfo     *ui.Signal[system.Info]
-	diskUsage      *ui.Signal[docker.DiskUsageSummary]
-	storageState   *ui.Signal[LoadState]
-	storageErr     *ui.Signal[string]
-	storageErrKind *ui.Signal[docker.Kind]
-	storageSeq     int
-	storagePruning *ui.Signal[bool]
+	systemInfo         *ui.Signal[system.Info]
+	diskUsage          *ui.Signal[docker.DiskUsageSummary]
+	storageState       *ui.Signal[LoadState]
+	storageInfoSection *ui.Signal[string]
+	storageErr         *ui.Signal[string]
+	storageErrKind     *ui.Signal[docker.Kind]
+	storageSeq         int
+	storagePruning     *ui.Signal[bool]
 
 	// Theme and language preferences.
 	themeSource *ui.Signal[mygo.ThemeSource]
@@ -768,6 +772,8 @@ func New(opts Options) *App {
 		cancelDaemon:          cancelDaemon,
 		engine:                opts.Engine,
 		version:               opts.Version,
+		availableUpdate:       ui.NewSignal(""),
+		checkForUpdates:       opts.CheckForUpdates,
 		icon:                  opts.Icon,
 		logoBitmap:            logoBitmap,
 		runtimeOS:             opts.RuntimeOS,
@@ -867,6 +873,7 @@ func New(opts Options) *App {
 		systemInfo:            ui.NewSignalFunc(system.Info{}, nil),
 		diskUsage:             ui.NewSignalFunc(docker.DiskUsageSummary{}, nil),
 		storageState:          ui.NewSignal(LoadIdle),
+		storageInfoSection:    ui.NewSignal(""),
 		storageErr:            ui.NewSignal(""),
 		storageErrKind:        ui.NewSignal(docker.Kind("")),
 		storagePruning:        ui.NewSignal(false),
@@ -993,6 +1000,13 @@ func (a *App) OpenWindow() {
 	a.RefreshContainers()
 	a.refreshSidebarCounts(true)
 	a.startAutoRefresh()
+}
+
+// SetAvailableUpdate reflects the release reported by the updater on the UI thread.
+func (a *App) SetAvailableUpdate(version string) {
+	if !a.closed {
+		a.availableUpdate.Set(version)
+	}
 }
 
 // RefreshStatus pings the daemon and reads its version in the background.
@@ -1357,6 +1371,25 @@ func (a *App) leavePage() {
 	}
 }
 
+// setPage keeps sidebar selection on the parent menu when showing a detail.
+func (a *App) setPage(page Page) {
+	a.page.Set(page)
+	menu := page
+	switch page {
+	case pageDetail:
+		menu = pageContainers
+	case pageComposeDetail:
+		menu = pageCompose
+	case pageImageDetail:
+		menu = pageImages
+	case pageVolumeDetail:
+		menu = pageVolumes
+	case pageNetworkDetail:
+		menu = pageNetworks
+	}
+	a.sidebarSel.Set(string(menu))
+}
+
 // navigate switches the main pane to p and refreshes its data.
 func (a *App) navigate(p Page) {
 	switch p {
@@ -1365,8 +1398,7 @@ func (a *App) navigate(p Page) {
 		return
 	}
 	a.leavePage()
-	a.page.Set(p)
-	a.sidebarSel.Set(string(p))
+	a.setPage(p)
 	a.notice.Set(notice{})
 	a.refreshPage(p)
 }
@@ -1376,8 +1408,7 @@ func (a *App) backToContainers() {
 	if a.page.Get() == pageDetail {
 		a.stopDetailActivity()
 	}
-	a.page.Set(pageContainers)
-	a.sidebarSel.Set(string(pageContainers))
+	a.setPage(pageContainers)
 	a.notice.Set(notice{})
 	a.RefreshContainers()
 }

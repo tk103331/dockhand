@@ -338,7 +338,7 @@ func (a *App) buildsTable() {
 				a.sectionHeading("Build step details", "hammer")
 				ui.Spacer()
 				if rec.Description != "" {
-					button.CopyButton(tr(lang, "Copy step"), rec.Description, button.CopyButtonOptions{}).Key("build-copy-desc").Style(s.Height(22), s.Padding(1, 8), s.FontSize(11.5))
+					toolbarCopy(lang, "Copy step", "copy", func() string { return rec.Description }).Key("build-copy-desc")
 				}
 				button.Ghost(tr(lang, "Close"), func() { a.selectedBuildID.Set("") }).Key("build-detail-close").Style(s.Height(22), s.Padding(1, 8), s.FontSize(11.5))
 			})

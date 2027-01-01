@@ -161,7 +161,14 @@ func TestImagesPullEmptyRef(t *testing.T) {
 	}
 	a, tt := newImagesApp(t, engine)
 	click(t, tt, "Pull image")
+	const hint = "Enter an image name to pull it, or search Docker Hub by keyword."
+	if !tt.HasText(hint) {
+		t.Fatal("missing empty pull dialog hint")
+	}
 	click(t, tt, "Pull")
+	if tt.HasText(hint) {
+		t.Fatal("empty state still visible alongside validation error")
+	}
 	if called {
 		t.Fatal("ImagePull called with an empty reference")
 	}

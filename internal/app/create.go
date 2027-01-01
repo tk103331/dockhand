@@ -32,11 +32,10 @@ var (
 	volumeModeOptions   = []string{"rw", "ro"}
 )
 
-const (
-	imagePickerNone  = ""
-	imagePickerLocal = "local"
-	imagePickerHub   = "hub"
-)
+func (f *createForm) closeImagePickers() {
+	f.LocalOpen.Set(false)
+	f.HubOpen.Set(false)
+}
 
 func (f *createForm) nextID() int {
 	f.NextRowID++
@@ -246,7 +245,7 @@ func (a *App) openCreateFormWithImage(img string) {
 	a.createGen++
 	f := &a.create
 	f.Image.Set(img)
-	f.ImagePicker.Set(imagePickerNone)
+	f.closeImagePickers()
 	f.HubQuery.Set("")
 	f.HubResults.Set(nil)
 	f.HubState.Set(LoadIdle)
@@ -284,7 +283,7 @@ func (a *App) openCloneContainer(ins container.InspectResponse) {
 		img = ins.Config.Image
 	}
 	f.Image.Set(img)
-	f.ImagePicker.Set(imagePickerNone)
+	f.closeImagePickers()
 	f.HubQuery.Set("")
 	f.HubResults.Set(nil)
 	f.HubState.Set(LoadIdle)
@@ -370,22 +369,25 @@ func (a *App) closeCreateForm() {
 		return
 	}
 	a.create.Open.Set(false)
-	a.create.ImagePicker.Set(imagePickerNone)
+	a.create.closeImagePickers()
 	a.create.Err.Set("")
 	a.invalidate()
 }
 
-func (a *App) toggleCreateImagePicker(mode string) {
+func (a *App) toggleLocalPicker() {
 	f := &a.create
-	if f.ImagePicker.Get() == mode {
-		f.ImagePicker.Set(imagePickerNone)
-		return
-	}
-	f.ImagePicker.Set(mode)
-	if mode == imagePickerLocal && a.imagesState.Peek() == LoadIdle {
+	f.HubOpen.Set(false)
+	f.LocalOpen.Set(!f.LocalOpen.Peek())
+	if f.LocalOpen.Peek() && a.imagesState.Peek() == LoadIdle {
 		a.RefreshImages()
 	}
-	if mode == imagePickerHub {
+}
+
+func (a *App) toggleHubPicker() {
+	f := &a.create
+	f.LocalOpen.Set(false)
+	f.HubOpen.Set(!f.HubOpen.Peek())
+	if f.HubOpen.Peek() {
 		if strings.TrimSpace(f.HubQuery.Peek()) == "" {
 			if q := strings.TrimSpace(f.Image.Peek()); q != "" {
 				// Strip :tag so Hub search finds the repository.
@@ -647,7 +649,7 @@ func (a *App) createContainer() {
 			}
 			ff.Open.Set(false)
 			ff.Image.Set("")
-			ff.ImagePicker.Set(imagePickerNone)
+			ff.closeImagePickers()
 			ff.Name.Set("")
 			ff.Command.Set("")
 			ff.WorkingDir.Set("")
@@ -765,32 +767,25 @@ func (a *App) createImageSection(singleLine style.Attr) {
 	lang := a.lang.Peek()
 	f := &a.create
 	createField(tr(lang, "Image"), func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+		anchor := ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 			ui.TextInput(f.Image).Placeholder(tr(lang, "e.g. alpine:latest or pick Local / Hub")).Key("create-image").
 				Label("Image").AutoFocus().
 				Style(style.Grow(1), style.Basis(0), style.Background(style.Palette.Background), style.Padding(7, 10)).
 				Disabled(f.Running)
-			button.IconLabel(tr(lang, "Local"), "layers", func() { a.toggleCreateImagePicker(imagePickerLocal) }).
-				Key("create-img-local").Disabled(f.Running).
-				Style(style.Height(32), style.Padding(2, 10), style.FontSize(12))
-			button.IconLabel(tr(lang, "Hub"), "search", func() { a.toggleCreateImagePicker(imagePickerHub) }).
-				Key("create-img-hub").Disabled(f.Running).
-				Style(style.Height(32), style.Padding(2, 10), style.FontSize(12))
+			toolbarButton(tr(lang, "Local"), "layers", a.toggleLocalPicker).
+				Key("create-img-local").Disabled(f.Running)
+			toolbarButton(tr(lang, "Hub"), "search", a.toggleHubPicker).
+				Key("create-img-hub").Disabled(f.Running)
 		})
 
-		ui.Dynamic(func() {
-			mode := f.ImagePicker.Get()
-			if mode == imagePickerNone {
-				return
-			}
-			if mode == imagePickerLocal {
-				a.createLocalImagePicker()
-				return
-			}
-			if mode == imagePickerHub {
-				a.createHubImagePicker()
-			}
-		})
+		picker := func(open *ui.Signal[bool], content func()) {
+			ui.Popover(anchor, open, func(panel ui.Element) {
+				panel.Style(style.Width(598), style.Padding(0))
+				ui.Dynamic(content)
+			}, ui.Placement{Side: ui.SideBottom, Align: style.Start})
+		}
+		picker(f.LocalOpen, a.createLocalImagePicker)
+		picker(f.HubOpen, a.createHubImagePicker)
 	})
 }
 
@@ -815,7 +810,7 @@ func (a *App) createLocalImagePicker() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 			typography.Caption(tr(lang, "Local images")).Style(style.FontWeight(600))
 			ui.Spacer()
-			button.Ghost(tr(lang, "Close"), func() { f.ImagePicker.Set(imagePickerNone) }).Key("create-local-close").Style(style.Height(20), style.Padding(0, 6), style.FontSize(11))
+			button.Ghost(tr(lang, "Close"), func() { f.closeImagePickers() }).Key("create-local-close").Style(style.Height(20), style.Padding(0, 6), style.FontSize(11))
 		})
 		if imgState == LoadLoading {
 			typography.Caption(tr(lang, "Loading local images…"))
@@ -831,7 +826,7 @@ func (a *App) createLocalImagePicker() {
 					row := r
 					ui.ButtonBase().OnClick(func() {
 						f.Image.Set(row.ref)
-						f.ImagePicker.Set(imagePickerNone)
+						f.closeImagePickers()
 					}).Key("create-pick-local:"+row.ref).Label(row.ref).
 						Style(
 							style.Width(style.Fill), style.Padding(5, 8), style.Radius(5), style.Gap(8),
@@ -862,7 +857,7 @@ func (a *App) createHubImagePicker() {
 				Key("create-hub-query").Label("Search Docker Hub").
 				Style(style.Grow(1), style.Basis(0), style.Background(style.Palette.Background), style.Padding(5, 10))
 			button.Outline(tr(lang, "Search"), a.searchCreateHub).Key("create-hub-go").Style(style.Height(28), style.Padding(2, 10), style.FontSize(12))
-			button.Ghost(tr(lang, "Close"), func() { f.ImagePicker.Set(imagePickerNone) }).Key("create-hub-close").Style(style.Height(24), style.Padding(0, 6), style.FontSize(11))
+			button.Ghost(tr(lang, "Close"), func() { f.closeImagePickers() }).Key("create-hub-close").Style(style.Height(24), style.Padding(0, 6), style.FontSize(11))
 		})
 		switch hubState {
 		case LoadLoading:
@@ -880,7 +875,7 @@ func (a *App) createHubImagePicker() {
 						res := item
 						ui.ButtonBase().OnClick(func() {
 							f.Image.Set(res.Name + ":latest")
-							f.ImagePicker.Set(imagePickerNone)
+							f.closeImagePickers()
 						}).Key("create-pick-hub:"+res.Name).Label("Select "+res.Name).
 							Style(
 								style.Width(style.Fill), style.Padding(5, 8), style.Radius(5), style.Gap(8),
@@ -920,9 +915,8 @@ func (a *App) createEnvSection() {
 				ui.Text(tr(lang, "Environment variables")).Style(style.FontWeight(500), style.SingleLine(true))
 				ui.Spacer()
 				if !raw {
-					button.IconLabel(tr(lang, "Add variable"), "plus", func() { f.addEnvRow("", "") }).
-						Key("create-env-add").Disabled(f.Running).
-						Style(style.Height(24), style.Padding(1, 8), style.FontSize(11.5))
+					toolbarButton(tr(lang, "Add variable"), "plus", func() { f.addEnvRow("", "") }).
+						Key("create-env-add").Disabled(f.Running)
 				}
 				modeLabel := tr(lang, "Raw")
 				if raw {
@@ -979,9 +973,8 @@ func (a *App) createPortsSection() {
 				ui.Text(tr(lang, "Port mappings")).Style(style.FontWeight(500), style.SingleLine(true))
 				ui.Spacer()
 				if !raw {
-					button.IconLabel(tr(lang, "Add port"), "plus", func() { f.addPortRow("", "", "tcp") }).
-						Key("create-port-add").Disabled(f.Running).
-						Style(style.Height(24), style.Padding(1, 8), style.FontSize(11.5))
+					toolbarButton(tr(lang, "Add port"), "plus", func() { f.addPortRow("", "", "tcp") }).
+						Key("create-port-add").Disabled(f.Running)
 				}
 				modeLabel := tr(lang, "Raw")
 				if raw {
@@ -1040,7 +1033,7 @@ func (a *App) createVolumesSection() {
 				ui.Text(tr(lang, "Volume mounts (optional)")).Style(style.FontWeight(500), style.SingleLine(true))
 				ui.Spacer()
 				if !raw {
-					button.IconLabel(tr(lang, "Add mount"), "plus", func() { f.addVolumeRow("", "", "rw") }).
+					toolbarButton(tr(lang, "Add mount"), "plus", func() { f.addVolumeRow("", "", "rw") }).
 						Key("create-vol-add").Disabled(f.Running).
 						Style(style.Height(24), style.Padding(1, 8), style.FontSize(11.5))
 				}

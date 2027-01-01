@@ -118,12 +118,12 @@ func (a *App) volumesView() {
 			Key("volumes-usage-filter").
 			Style(s.Width(96), s.MinWidth(84), s.Height(30), s.Padding(2, 6))
 	}, func() {
-		button.LoadingButton(tr(lang, "Prune"), a.pruningVolumes, a.askPruneVolumes).
+		toolbarButton(tr(lang, "Prune"), "eraser", a.askPruneVolumes).
 			Key("volumes-prune").
 			Disabled(func() bool {
 				return a.pruningVolumes.Get() || a.volumesState.Get() != LoadLoaded || len(a.volumes.Get()) == 0
 			})
-		button.Solid(tr(lang, "Create volume"), a.openVolumeCreateForm).Key("volumes-create")
+		toolbarButton(tr(lang, "Create volume"), "plus", a.openVolumeCreateForm).Key("volumes-create")
 	})
 
 	ui.Dynamic(func() {
@@ -386,8 +386,7 @@ func (a *App) removeVolume(name string) {
 			} else {
 				if a.page.Peek() == pageVolumeDetail && a.volDetail.Name.Peek() == name {
 					a.leavePage()
-					a.page.Set(pageVolumes)
-					a.sidebarSel.Set(string(pageVolumes))
+					a.setPage(pageVolumes)
 				}
 				a.notice.Set(notice{text: a.trf("Removed volume %s.", name)})
 			}
@@ -548,8 +547,7 @@ func (a *App) openVolume(v volume.Volume) {
 	a.volDetail.Volume.Set(v)
 	a.volDetail.Tab.Set(volTabInfo)
 	a.prepareVolumeFiles(v, true)
-	a.page.Set(pageVolumeDetail)
-	a.sidebarSel.Set(string(pageVolumeDetail))
+	a.setPage(pageVolumeDetail)
 	a.notice.Set(notice{})
 }
 
@@ -610,8 +608,7 @@ func (a *App) updateVolumeDetail(items []volume.Volume) {
 		return
 	}
 	d.files.stop()
-	a.page.Set(pageVolumes)
-	a.sidebarSel.Set(string(pageVolumes))
+	a.setPage(pageVolumes)
 	a.notice.Set(notice{text: a.tr("The volume no longer exists."), err: true})
 }
 
@@ -622,8 +619,7 @@ func (a *App) refreshVolumeDetail() {
 
 func (a *App) backToVolumes() {
 	a.volDetail.files.stop()
-	a.page.Set(pageVolumes)
-	a.sidebarSel.Set(string(pageVolumes))
+	a.setPage(pageVolumes)
 	a.notice.Set(notice{})
 	a.RefreshVolumes()
 }
@@ -647,10 +643,10 @@ func (a *App) volumeDetailView() {
 	ui.Dynamic(func() {
 		v := d.Volume.Get()
 		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-			button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToVolumes)
+			toolbarButton(tr(lang, "Back"), "arrow-left", a.backToVolumes)
 			detailHeading(v.Name, "database")
 			if v.Driver != "" {
-				display.Badge(v.Driver, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(80))
+				display.Badge(v.Driver, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.MaxWidth(80), s.AlignSelf(s.Center))
 			}
 			ui.DynamicOn(func() bool { return volumeInUse(a.containers.Get(), v) }, func(inUse bool) {
 				if inUse {
@@ -662,8 +658,8 @@ func (a *App) volumeDetailView() {
 			if proj := strings.TrimSpace(v.Labels[labelComposeProject]); proj != "" {
 				a.projectLink("vol-detail-compose:"+proj, proj)
 			}
-			button.CopyButton(tr(lang, "Copy name"), v.Name, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5), s.NoShrink(true))
-			a.actionButton(actionRemove, "vol-detail-remove", func() { a.askRemoveVolume(v.Name) }).Disabled(func() bool { return a.pendingVolumes.Get()[v.Name] != "" })
+			toolbarCopy(lang, "Copy name", "copy", func() string { return v.Name })
+			a.detailAction(actionRemove, "vol-detail-remove", func() { a.askRemoveVolume(v.Name) }).Disabled(func() bool { return a.pendingVolumes.Get()[v.Name] != "" })
 			refreshButton(lang, func() bool { return a.volumesState.Get() == LoadLoading }, a.refreshVolumeDetail).Key("volume-detail-refresh")
 		})
 		translatedTabs("Volume sections", []string{volTabInfo, volTabFiles}, d.Tab, lang).Style(s.NoShrink(true))

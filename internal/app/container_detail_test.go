@@ -461,6 +461,7 @@ func TestDetailLogsTailOption(t *testing.T) {
 	if tailSeen != "200" {
 		t.Fatalf("default tail = %q", tailSeen)
 	}
+	click(t, tt, "Log options")
 	click(t, tt, "200")
 	if !tt.HasText("500") {
 		t.Fatalf("tail select popup did not open; texts: %v", tt.Texts())

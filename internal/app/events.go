@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
@@ -249,11 +248,11 @@ func (a *App) eventsView() {
 		ui.Spacer()
 		filterField(a.eventFilter, tr(lang, "Filter events")).Style(s.Width(186), s.MinWidth(112))
 		ui.Show(func() bool { return a.eventsStreaming.Get() }, func() {
-			button.IconLabel(tr(lang, "Pause"), "pause", a.toggleEvents).Key("events-toggle")
+			toolbarButton(tr(lang, "Pause"), "pause", a.toggleEvents).Key("events-toggle")
 		}, func() {
-			button.IconLabel(tr(lang, "Resume"), "play", a.toggleEvents).Key("events-toggle")
+			toolbarButton(tr(lang, "Resume"), "play", a.toggleEvents).Key("events-toggle")
 		})
-		button.IconLabel(tr(lang, "Clear"), "list-x", a.clearEvents).Key("events-clear").
+		toolbarButton(tr(lang, "Clear"), "list-x", a.clearEvents).Key("events-clear").
 			Disabled(func() bool { return len(a.events.Get()) == 0 && a.eventFilter.Get() == "" })
 	})
 

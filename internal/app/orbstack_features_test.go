@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/netip"
 	"os"
@@ -565,7 +566,7 @@ func TestSelectAllAcrossTables(t *testing.T) {
 	}
 }
 
-func TestImageLayersGroupedAndRuntimeSummary(t *testing.T) {
+func TestImageLayersGrouped(t *testing.T) {
 	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
 	appTime := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC).Unix()
 	engine := &fakeEngine{
@@ -607,7 +608,13 @@ func TestImageLayersGroupedAndRuntimeSummary(t *testing.T) {
 	tt.Frame()
 	a.openImage(imageRowsOf(a.images.Get())[0])
 	tt.Frame()
+	if !tt.HasText("How it runs") {
+		t.Fatal("image info is missing the runtime configuration")
+	}
 	click(t, tt, "Layers")
+	if tt.HasText("How it runs") {
+		t.Fatal("image layers should omit the runtime configuration")
+	}
 
 	for _, want := range []string{
 		"Added in this image",
@@ -615,11 +622,6 @@ func TestImageLayersGroupedAndRuntimeSummary(t *testing.T) {
 		"Config",
 		"COPY /target/ /",
 		"# debian.sh --arch 'arm64' out/ 'bookworm'",
-		"How it runs",
-		"bash",
-		"/go",
-		"root",
-		"GOLANG_VERSION=1.27.3",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("image layers view missing %q; texts: %v", want, tt.Texts())
@@ -664,8 +666,20 @@ func TestCreateContainerStructuredInputsAndImagePickers(t *testing.T) {
 		t.Fatal("create dialog did not open")
 	}
 
-	// 1. Pick from Local images.
+	// Escape should dismiss only the floating picker.
 	click(t, tt, "Local")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.create.Open.Get() || tt.HasText("Local images") {
+		t.Fatal("Escape should close only the image picker")
+	}
+
+	click(t, tt, "Hub")
+	click(t, tt, "Local")
+	if a.create.HubOpen.Get() || !a.create.LocalOpen.Get() {
+		t.Fatal("switching to Local should replace the Hub popover")
+	}
+	// 1. Pick from Local images.
 	if !tt.HasText("nginx:alpine") || !tt.HasText("redis:7") {
 		t.Fatalf("local image picker missing images: %v", tt.Texts())
 	}
@@ -861,5 +875,45 @@ func TestFullBilingualSwitchingAcrossViewsAndModals(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("EN containers view missing %q after toggle back; texts: %v", want, tt.Texts())
 		}
+	}
+}
+
+func TestCommandPaletteScrollAndKeyboardReveal(t *testing.T) {
+	a := New(syncOpts(nil))
+	t.Cleanup(a.markClosed)
+	var containers []container.Summary
+	for i := range 25 {
+		name := fmt.Sprintf("scroll-container-%02d", i)
+		containers = append(containers, container.Summary{ID: name, Names: []string{"/" + name}, State: container.StateExited})
+	}
+	a.containers.Set(containers)
+	tt := ui.NewTester(a.commandPaletteDialog, 1000, 640)
+	a.openCommandPalette()
+	tt.Frame()
+	items := a.buildPaletteItems("")
+	first, last := items[0].Title, items[len(items)-1].Title
+	if err := tt.Hover(first); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := tt.Find(first)
+	if !ok {
+		t.Fatal("missing first result")
+	}
+	tt.Scroll(row.Center(), 0, 5000)
+	tt.Frame()
+	if result, ok := tt.Find(last); !ok || result.Y < 0 || result.Y+result.H > 640 {
+		t.Fatalf("wheel did not reveal last result: %v", result)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if result, ok := tt.Find(first); !ok || result.Y >= 320 || result.Y < 0 {
+		t.Fatalf("keyboard did not reveal first result: %v", result)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if result, ok := tt.Find(last); !ok || result.Y < 0 || result.Y+result.H > 640 {
+		t.Fatalf("keyboard wrap did not reveal last result: %v", result)
 	}
 }

@@ -453,8 +453,7 @@ func (a *App) openComposeTab(projectName, tab string) {
 		a.composeDetail.ShellTargetID.Set(defaultComposeShellTarget(proj))
 	}
 
-	a.page.Set(pageComposeDetail)
-	a.sidebarSel.Set(string(pageComposeDetail))
+	a.setPage(pageComposeDetail)
 	a.notice.Set(notice{})
 	if a.containersState.Peek() == LoadIdle {
 		a.RefreshContainers()
@@ -501,8 +500,7 @@ func (a *App) backToCompose() {
 		a.stopComposeDetailActivity()
 	}
 	a.closeComposeLogs()
-	a.page.Set(pageCompose)
-	a.sidebarSel.Set(string(pageCompose))
+	a.setPage(pageCompose)
 	a.notice.Set(notice{})
 	a.RefreshContainers()
 }
@@ -687,60 +685,78 @@ func (a *App) composeProjectCard(proj composeProject, compact bool) {
 			collapsed := a.composeCollapsed.Get()[projName]
 			pending := a.composePending.Get()[projName]
 
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 				glyph := "chevron-down"
 				if collapsed {
 					glyph = "chevron-right"
 				}
-				button.IconButton("Toggle "+projName, glyph, func() {
-					updateMap(a.composeCollapsed, func(m map[string]bool) { m[projName] = !m[projName] })
-				}).Key("compose-fold:"+projName).Style(s.Size(24), s.BorderWidth(0), s.Background(s.Transparent))
-				ui.Icon(icon.Must("boxes")).Style(s.Size(16, 16), s.TextColor(s.Palette.Accent))
-				ui.ButtonBase().OnClick(func() { a.openCompose(projName) }).
-					Key("compose-detail:"+projName).Label("Open Compose "+projName).
-					Style(s.Height(24), s.Padding(0, 2), s.Justify(s.Start), s.Align(s.Center), s.Background(s.Transparent), s.Cursor(s.CursorPointer)).
-					Tooltip("Open Compose project " + projName).
-					Children(func() {
-						typography.Heading(proj.Name, 5).Style(s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Ellipsis("…"))
-					})
-				variant := display.BadgeNeutral
-				if proj.Running == len(proj.Members) && proj.Running > 0 {
-					variant = display.BadgeSuccess
-				} else if proj.Running > 0 {
-					variant = display.BadgeWarning
+				foldLabel := tr(lang, "Collapse")
+				if collapsed {
+					foldLabel = tr(lang, "Expand")
 				}
-				display.Badge(composeRunningLabel(lang, proj.Running, len(proj.Members)), display.BadgeOptions{Variant: variant})
-				ui.Spacer()
+				button.IconButton(foldLabel, glyph, func() {
+					updateMap(a.composeCollapsed, func(m map[string]bool) { m[projName] = !m[projName] })
+				}).Key("compose-fold:"+projName).Label("Toggle "+projName).Tooltip(foldLabel).
+					Style(s.Size(28), s.NoShrink(true), s.BorderWidth(0), s.Background(s.Transparent))
+
+				ui.Column().Style(s.MinWidth(0), s.Grow(1), s.Basis(0), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Icon(icon.Must("boxes")).Style(s.Size(16), s.NoShrink(true), s.TextColor(s.Palette.Accent))
+						ui.ButtonBase().OnClick(func() { a.openCompose(projName) }).
+							Key("compose-detail:"+projName).Label("Open Compose "+projName).Tooltip(projName).
+							Style(s.Height(24), s.MinWidth(0), s.Shrink(1), s.Align(s.Center), s.Background(s.Transparent), s.Cursor(s.CursorPointer)).
+							Children(func() {
+								ui.Text(projName).Style(s.MinWidth(0), s.Shrink(1), s.FontSize(13), s.FontWeight(650), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Ellipsis("…"))
+							})
+						variant := display.BadgeNeutral
+						if proj.Running == len(proj.Members) && proj.Running > 0 {
+							variant = display.BadgeSuccess
+						} else if proj.Running > 0 {
+							variant = display.BadgeWarning
+						}
+						display.Badge(composeRunningLabel(lang, proj.Running, len(proj.Members)), display.BadgeOptions{Variant: variant}).
+							Style(s.AlignSelf(s.Center), s.NoShrink(true), s.Padding(1, 6))
+					})
+					if wd := proj.WorkingDir; wd != "" {
+						c := ui.Current()
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+							typography.Caption(wd).Style(s.MinWidth(0), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…")).Tooltip(wd)
+							copyLabel := tr(lang, "Copy path")
+							button.IconButton(copyLabel, "copy", func() {
+								c.WriteClipboard(wd)
+								c.Toast(tr(lang, "Copied"))
+							}).Key("compose-copy-wd:"+projName).Tooltip(copyLabel).
+								Style(s.Size(22), s.NoShrink(true), s.BorderWidth(0), s.Background(s.Transparent))
+							button.IconButton(tr(lang, "Open folder"), "folder-open", func() {
+								_ = a.openExternal("file://" + wd)
+							}).Key("compose-open-wd:"+projName).Label("Open folder "+projName).Tooltip(wd).
+								Style(s.Size(22), s.NoShrink(true), s.BorderWidth(0), s.Background(s.Transparent))
+						})
+					}
+				})
+
 				if pending != "" {
-					ui.Text(tr(a.lang.Peek(), pending)+"…").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				} else {
-					button.IconButton(tr(lang, "Logs"), "scroll-text", func() { a.openComposeTab(projName, composeTabLogs) }).
-						Key("compose-logs:"+projName).Style(s.Size(26, 25), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted)).
-						Tooltip(tr(lang, "Logs"))
-					button.IconButton(tr(lang, "Shell"), "terminal", func() { a.openComposeTab(projName, composeTabShell) }).
-						Key("compose-shell:"+projName).Style(s.Size(26, 25), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted)).
-						Tooltip(tr(lang, "Shell"))
+					typography.Caption(tr(lang, pending)+"…").Style(s.NoShrink(true), s.SingleLine(true))
+					return
+				}
+				ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(4)).Children(func() {
+					toolbarAt(1250, tr(lang, "Logs"), "scroll-text", func() { a.openComposeTab(projName, composeTabLogs) }).Key("compose-logs:" + projName)
+					toolbarAt(1250, tr(lang, "Shell"), "terminal", func() { a.openComposeTab(projName, composeTabShell) }).Key("compose-shell:" + projName)
+					toolbarDivider()
+					action := func(verb, key string) {
+						toolbarAt(1250, tr(lang, verb), actionGlyph(verb), func() { a.composeAction(projName, verb) }).Key(key + ":" + projName)
+					}
 					if proj.Running < len(proj.Members) {
-						a.actionButton(actionStart, "compose-start:"+projName, func() { a.composeAction(projName, actionStart) })
+						action(actionStart, "compose-start")
 					}
 					if proj.Running > 0 {
-						a.actionButton(actionStop, "compose-stop:"+projName, func() { a.composeAction(projName, actionStop) })
-						a.actionButton(actionRestart, "compose-restart:"+projName, func() { a.composeAction(projName, actionRestart) })
+						action(actionStop, "compose-stop")
+						action(actionRestart, "compose-restart")
 					}
-					a.actionButton(actionRemove, "compose-remove:"+projName, func() { a.askRemoveComposeProject(proj) })
-				}
-			})
-
-			if proj.WorkingDir != "" {
-				wd := proj.WorkingDir
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					typography.Caption(wd).Style(s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0)).Tooltip(wd)
-					button.CopyButton(a.tr("Copy path"), wd, button.CopyButtonOptions{}).Key("compose-copy-wd:"+projName).Style(s.Height(20), s.Padding(0, 6), s.FontSize(11))
-					button.IconButton("Open folder "+projName, "folder-open", func() {
-						_ = a.openExternal("file://" + wd)
-					}).Key("compose-open-wd:"+projName).Style(s.Size(20), s.BorderWidth(0), s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted)).Tooltip("Open " + wd)
+					toolbarAt(1250, tr(lang, actionRemove), actionGlyph(actionRemove), func() { a.askRemoveComposeProject(proj) }).
+						Key("compose-remove:" + projName).Style(s.TextColor(s.Palette.Danger))
 				})
-			}
+			})
 
 			if collapsed {
 				return
@@ -759,13 +775,19 @@ func (a *App) composeMemberRow(ct container.Summary, compact bool) {
 	service := ct.Labels[labelComposeService]
 	name := displayContainerName(ct)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(4, 6), s.Radius(6), s.Background(s.Palette.Background), s.Hover(s.Background(s.Palette.SurfaceHover))).Children(func() {
-		if service != "" {
-			display.Badge(service, display.BadgeOptions{Variant: display.BadgeNeutral})
-		}
-		button.Ghost(name, func() { a.openContainer(ct.ID, name) }).
-			Key("compose-open:"+ct.ID).Label("Open "+name).
-			Style(s.Height(22), s.Padding(1, 4), s.FontWeight(600), s.TextColor(s.Palette.Accent))
-		ui.Text(ct.Image).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ct.Image)
+		ui.Row().Style(s.Width(82), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			if service != "" {
+				display.Badge(service, display.BadgeOptions{Variant: display.BadgeNeutral}).
+					Style(s.MaxWidth(s.Fill), s.AlignSelf(s.Center), s.SingleLine(true), s.Ellipsis("…")).Tooltip(service)
+			}
+		})
+		ui.ButtonBase().OnClick(func() { a.openContainer(ct.ID, name) }).
+			Key("compose-open:"+ct.ID).Label("Open "+name).Tooltip(name).
+			Style(s.Height(24), s.MinWidth(0), s.Grow(2), s.Basis(0), s.Justify(s.Start), s.Align(s.Center), s.Cursor(s.CursorPointer)).
+			Children(func() {
+				ui.Text(name).Style(s.MinWidth(0), s.Shrink(1), s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Ellipsis("…"))
+			})
+		ui.Text(ct.Image).Style(s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(ct.Image)
 		a.stateText(ct.State)
 		if !compact {
 			ports := formatPorts(ct.Ports)
@@ -785,7 +807,7 @@ func (a *App) composeDetailView() {
 	ui.DynamicOn(cd.Project.Get, func(projName string) {
 		// Header row 1: Back, project icon & title, running badge, Refresh.
 		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-			button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToCompose).Key("compose-detail-back")
+			toolbarButton(tr(lang, "Back"), "arrow-left", a.backToCompose).Key("compose-detail-back")
 			detailHeading(projName, "boxes")
 			ui.Dynamic(func() {
 				if proj, ok := composeProjectByName(a.containers.Get(), projName); ok {
@@ -819,13 +841,13 @@ func (a *App) composeDetailView() {
 				} else {
 					ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {
 						if proj.Running < len(proj.Members) {
-							a.actionButton(actionStart, "compose-detail-start:"+projName, func() { a.composeAction(projName, actionStart) })
+							a.detailAction(actionStart, "compose-detail-start:"+projName, func() { a.composeAction(projName, actionStart) })
 						}
 						if proj.Running > 0 {
-							a.actionButton(actionStop, "compose-detail-stop:"+projName, func() { a.composeAction(projName, actionStop) })
-							a.actionButton(actionRestart, "compose-detail-restart:"+projName, func() { a.composeAction(projName, actionRestart) })
+							a.detailAction(actionStop, "compose-detail-stop:"+projName, func() { a.composeAction(projName, actionStop) })
+							a.detailAction(actionRestart, "compose-detail-restart:"+projName, func() { a.composeAction(projName, actionRestart) })
 						}
-						a.actionButton(actionRemove, "compose-detail-remove:"+projName, func() { a.askRemoveComposeProject(proj) })
+						a.detailAction(actionRemove, "compose-detail-remove:"+projName, func() { a.askRemoveComposeProject(proj) })
 					})
 				}
 			})
@@ -990,23 +1012,7 @@ func (a *App) composeOverviewSection(projName string) {
 			case 3:
 				a.stateText(ct.State)
 			case 4:
-				ports := formatPorts(ct.Ports)
-				targetURL := containerSummaryURL(a.Host(), a.systemInfo.Peek().OperatingSystem, ct)
-				if ports != "—" && targetURL != "" {
-					u := targetURL
-					button.Ghost(ports, func() {
-						if err := a.openExternal(u); err != nil {
-							a.notice.Set(notice{text: a.trf("Could not open %s: %s", u, err.Error()), err: true})
-						}
-					}).Key("cd-port:"+ct.ID).
-						Style(s.Height(22), s.Padding(0, 2), s.FontSize(12), s.TextColor(s.Palette.Accent), s.TextAlign(s.Start), s.SingleLine(true), s.Ellipsis("…")).
-						Tooltip("Open " + u + " (" + ports + ")")
-				} else {
-					el := ui.Text(ports).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
-					if ports != "—" {
-						el.Tooltip(ports)
-					}
-				}
+				a.containerPortCell("cd-port:"+ct.ID, lang, ct)
 			case 5:
 				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 					button.IconButton(tr(lang, "Logs")+" "+svc, "scroll-text", func() {
@@ -1055,7 +1061,7 @@ func (a *App) composeLogsSection(projName string) {
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 		a.sectionHeading(tr(lang, "Stack logs: ")+projName, "scroll-text")
 		ui.Spacer()
-		button.CopyButton(tr(lang, "Copy"), func() string {
+		toolbarCopy(lang, "Copy", "copy", func() string {
 			filtered := a.filteredComposeLogs(cl.Lines.Peek())
 			var b strings.Builder
 			for i, e := range filtered {
@@ -1068,8 +1074,8 @@ func (a *App) composeLogsSection(projName string) {
 				b.WriteString(e.text)
 			}
 			return b.String()
-		}, button.CopyButtonOptions{}).Key("compose-logs-copy").Style(s.Height(26), s.Padding(2, 8))
-		button.RefreshButton(tr(lang, "Reload logs"), func() bool { return cl.State.Get() == LoadLoading }, func() { a.loadComposeLogs(projName) }).Key("compose-logs-reload").Style(s.Height(26), s.Padding(2, 8))
+		}).Key("compose-logs-copy")
+		toolbarButton(tr(lang, "Reload logs"), "refresh-cw", func() { a.loadComposeLogs(projName) }).Key("compose-logs-reload").Disabled(func() bool { return cl.State.Get() == LoadLoading })
 	})
 
 	// Toolbar row 2: search, service switcher, level filter, wrap toggle.
@@ -1221,10 +1227,10 @@ func (a *App) composeShellSection(projName string) {
 				}
 				switch {
 				case sh.err.Get() != "":
-					button.Outline(tr(lang, "Retry shell"), a.startComposeTerminal).Key("compose-shell-retry")
+					toolbarButton(tr(lang, "Retry shell"), "terminal", a.startComposeTerminal).Key("compose-shell-retry")
 				case sh.exit.Get() != nil:
 					ui.Textf("%s %d", tr(lang, "Exit code"), *sh.exit.Get()).Style(s.FontSize(12))
-					button.Outline(tr(lang, "New shell"), a.startComposeTerminal).Key("compose-shell-new")
+					toolbarButton(tr(lang, "New shell"), "terminal", a.startComposeTerminal).Key("compose-shell-new")
 				case sh.term.Get() != nil:
 					typography.Caption(tr(lang, "Leaving this tab closes the shell.")).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(tr(lang, "Leaving this tab closes the shell."))
 				case sh.cancel != nil:
@@ -1232,7 +1238,7 @@ func (a *App) composeShellSection(projName string) {
 					typography.Caption(tr(lang, "Starting shell…"))
 				default:
 					typography.Caption(tr(lang, "No shell is running."))
-					button.Outline(tr(lang, "Start shell"), a.startComposeTerminal).Key("compose-shell-start")
+					toolbarButton(tr(lang, "Start shell"), "terminal", a.startComposeTerminal).Key("compose-shell-start")
 				}
 			})
 		})

@@ -3,8 +3,12 @@ package app
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/ELY-Open-Source/CrychicUI/button"
+	"github.com/ELY-Open-Source/CrychicUI/icon"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	s "github.com/egoist/mygo/style"
@@ -258,43 +262,162 @@ func (a *App) storageContent() {
 
 func (a *App) systemInfoPanel(info system.Info, apiVersion string) {
 	lang := a.lang.Peek()
+	type field struct {
+		label, value string
+	}
+	renderFields := func(fields []field) {
+		for _, entry := range fields {
+			if entry.value == "" {
+				continue
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(10)).Children(func() {
+				typography.Caption(tr(lang, entry.label)).Style(s.Width(138), s.NoShrink(true))
+				ui.Text(entry.value).Selectable().Style(s.FontSize(12.5), s.Grow(1), s.Basis(0), s.MinWidth(0))
+			})
+		}
+	}
+	section := func(title, glyph string, fields []field) {
+		hasData := false
+		for _, entry := range fields {
+			if entry.value != "" {
+				hasData = true
+				break
+			}
+		}
+		if !hasData {
+			return
+		}
+		expanded := func() bool { return a.storageInfoSection.Get() == title }
+		ui.ButtonBase().Key("docker-info:"+title).Label(tr(lang, title)).Expanded(expanded).OnClick(func() {
+			if a.storageInfoSection.Peek() == title {
+				a.storageInfoSection.Set("")
+			} else {
+				a.storageInfoSection.Set(title)
+			}
+		}).Style(s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Justify(s.Start), s.Padding(0, 6), s.Radius(5), s.Gap(8),
+			s.Hover(s.Background(s.Palette.SurfaceHover))).Children(func() {
+			ui.Icon(icon.Must(glyph)).Style(s.Size(15), s.TextColor(s.Palette.Accent))
+			ui.Text(tr(lang, title)).Style(s.FontSize(12.5), s.FontWeight(600), s.Grow(1), s.Basis(0))
+			ui.DynamicOn(expanded, func(open bool) {
+				chevron := "chevron-right"
+				if open {
+					chevron = "chevron-down"
+				}
+				ui.Icon(icon.Must(chevron)).Style(s.Size(13), s.TextColor(s.Palette.TextMuted))
+			})
+		})
+		ui.Show(expanded, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(5, 8, 9, 8), s.Gap(5)).Children(func() { renderFields(fields) })
+		})
+	}
+	count := func(n int) string {
+		if n <= 0 {
+			return ""
+		}
+		return strconv.Itoa(n)
+	}
+	platform := strings.Trim(info.OSType+"/"+info.Architecture, "/")
+	memory := ""
+	if info.MemTotal > 0 {
+		memory = formatBytes(info.MemTotal)
+	}
+
+	daemon := []field{
+		{"Daemon name", info.Name}, {"Daemon ID", info.ID},
+	}
+	runtimeNames := make([]string, 0, len(info.Runtimes))
+	for name := range info.Runtimes {
+		runtimeNames = append(runtimeNames, name)
+	}
+	sort.Strings(runtimeNames)
+	runtime := []field{
+		{"Default runtime", info.DefaultRuntime},
+		{"Available runtimes", strings.Join(runtimeNames, ", ")},
+		{"Cgroup driver", info.CgroupDriver}, {"Cgroup version", info.CgroupVersion},
+		{"Logging driver", info.LoggingDriver},
+		{"Init binary", info.InitBinary},
+		{"Containerd version", info.ContainerdCommit.ID}, {"runc version", info.RuncCommit.ID},
+		{"Container isolation", string(info.Isolation)},
+	}
+	if info.ServerVersion != "" || info.ID != "" {
+		status := func(enabled bool) string {
+			if enabled {
+				return tr(lang, "Enabled")
+			}
+			return tr(lang, "Disabled")
+		}
+		ctrSummary := fmt.Sprintf("%d running · %d paused · %d stopped", info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)
+		if lang == langZH {
+			ctrSummary = fmt.Sprintf("%d 运行中 · %d 已暂停 · %d 已停止", info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)
+		}
+		daemon = append(daemon, field{"Containers", ctrSummary}, field{"Images", strconv.Itoa(info.Images)})
+		runtime = append(runtime,
+			field{"Live restore", status(info.LiveRestoreEnabled)},
+			field{"Debug mode", status(info.Debug)},
+			field{"Experimental features", status(info.ExperimentalBuild)},
+		)
+	}
+	size := ui.Current().Size()
+	wide := func() bool { return size.Get().Width >= 1060 }
 	layout.Panel(func() {
 		a.sectionHeading("Docker daemon", "server")
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			if info.ServerVersion != "" {
-				inspectRow(tr(lang, "Engine"), info.ServerVersion, false)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Direction(func() s.Axis {
+			if wide() {
+				return s.Horizontal
 			}
-			if apiVersion != "" {
-				inspectRow(tr(lang, "API version"), apiVersion, false)
+			return s.Vertical
+		})).Children(func() {
+			column := func(fields []field) {
+				ui.Column().Style(s.MinWidth(0), s.Gap(5), s.Dynamic(func() s.Attr {
+					if wide() {
+						return s.Of(s.Grow(1), s.Basis(0))
+					}
+					return s.Width(s.Fill)
+				})).Children(func() { renderFields(fields) })
 			}
-			if host := a.Host(); host != "" {
-				inspectRow(tr(lang, "Endpoint"), host, true)
-			}
-			if info.OperatingSystem != "" {
-				inspectRow("OS", info.OperatingSystem, false)
-			}
-			if info.KernelVersion != "" {
-				inspectRow(tr(lang, "Kernel"), info.KernelVersion, true)
-			}
-			if info.Architecture != "" {
-				inspectRow(tr(lang, "Arch"), info.Architecture, false)
-			}
-			if info.NCPU > 0 {
-				inspectRow("CPUs", fmt.Sprintf("%d", info.NCPU), false)
-			}
-			if info.MemTotal > 0 {
-				inspectRow(tr(lang, "Memory"), formatBytes(info.MemTotal), false)
-			}
-			if info.Driver != "" {
-				inspectRow(tr(lang, "Storage"), info.Driver, false)
-			}
-			if info.Containers > 0 || info.ContainersRunning > 0 {
-				ctrSummary := fmt.Sprintf("%d running · %d paused · %d stopped", info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)
-				if lang == langZH {
-					ctrSummary = fmt.Sprintf("%d 运行中 · %d 已暂停 · %d 已停止", info.ContainersRunning, info.ContainersPaused, info.ContainersStopped)
-				}
-				inspectRow(tr(lang, "Containers"), ctrSummary, false)
-			}
+			column([]field{{"Engine", info.ServerVersion}, {"API version", apiVersion}, {"Endpoint", a.Host()}})
+			column([]field{{"OS", info.OperatingSystem}, {"Platform", platform}, {"Storage driver", info.Driver}})
 		})
-	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
+	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(8))
+
+	storage := []field{{"Docker root directory", info.DockerRootDir}}
+	for _, entry := range info.DriverStatus {
+		if entry[0] != "" {
+			storage = append(storage, field{entry[0], entry[1]})
+		}
+	}
+	addressPools := make([]string, 0, len(info.DefaultAddressPools))
+	for _, pool := range info.DefaultAddressPools {
+		addressPools = append(addressPools, fmt.Sprintf("%s → /%d", pool.Base, pool.Size))
+	}
+	if len(info.Warnings) > 0 {
+		layout.Panel(func() {
+			a.sectionHeading("Daemon warnings", "triangle-alert")
+			for _, warning := range info.Warnings {
+				ui.Text(warning).Selectable().Style(s.Width(s.Fill), s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
+			}
+		}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
+	}
+	layout.Panel(func() {
+		a.sectionHeading("Docker details", "sliders-horizontal")
+		section("Daemon details", "server", daemon)
+		section("Host environment", "monitor", []field{
+			{"OS version", info.OSVersion}, {"Kernel", info.KernelVersion},
+			{"CPUs", count(info.NCPU)}, {"Memory", memory}, {"System time", info.SystemTime},
+		})
+		section("Docker storage", "database", storage)
+		section("Container runtime", "box", runtime)
+		section("Docker plugins", "plug", []field{
+			{"Volume plugins", strings.Join(info.Plugins.Volume, ", ")},
+			{"Network plugins", strings.Join(info.Plugins.Network, ", ")},
+			{"Logging plugins", strings.Join(info.Plugins.Log, ", ")},
+			{"Authorization plugins", strings.Join(info.Plugins.Authorization, ", ")},
+		})
+		section("Network and security", "shield", []field{
+			{"Swarm state", tr(lang, string(info.Swarm.LocalNodeState))},
+			{"Default address pools", strings.Join(addressPools, "\n")},
+			{"Security options", strings.Join(info.SecurityOptions, "\n")},
+		})
+	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(3))
+
 }

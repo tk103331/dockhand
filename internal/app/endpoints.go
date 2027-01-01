@@ -159,20 +159,15 @@ func (a *App) switchHost(newHost string) {
 	// Return to the parent list if a detail page for the old daemon was open.
 	switch a.page.Get() {
 	case pageDetail:
-		a.page.Set(pageContainers)
-		a.sidebarSel.Set(string(pageContainers))
+		a.setPage(pageContainers)
 	case pageComposeDetail:
-		a.page.Set(pageCompose)
-		a.sidebarSel.Set(string(pageCompose))
+		a.setPage(pageCompose)
 	case pageImageDetail:
-		a.page.Set(pageImages)
-		a.sidebarSel.Set(string(pageImages))
+		a.setPage(pageImages)
 	case pageVolumeDetail:
-		a.page.Set(pageVolumes)
-		a.sidebarSel.Set(string(pageVolumes))
+		a.setPage(pageVolumes)
 	case pageNetworkDetail:
-		a.page.Set(pageNetworks)
-		a.sidebarSel.Set(string(pageNetworks))
+		a.setPage(pageNetworks)
 	}
 
 	a.notice.Set(notice{text: fmt.Sprintf(a.tr("Switched Docker daemon to %s."), resolved)})

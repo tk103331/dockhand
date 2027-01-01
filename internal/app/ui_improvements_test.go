@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sync/atomic"
 	"testing"
@@ -222,5 +223,64 @@ func TestSidebarCountsAutoUpdateAcrossResources(t *testing.T) {
 	a.sidebarRefreshTick()
 	if len(a.Containers()) != 1 {
 		t.Fatalf("sidebar tick ran while auto-refresh was off: got %d", len(a.Containers()))
+	}
+}
+
+func TestContainerPreviewKeepsTreeScroll(t *testing.T) {
+	a := New(syncOpts(nil))
+	t.Cleanup(a.markClosed)
+	f := &a.detail.files
+	entries := make([]fileEntry, 100)
+	for i := range entries {
+		entries[i].Name = fmt.Sprintf("file-%02d", i)
+	}
+	f.Entries.Set(entries)
+	f.State.Set(LoadLoaded)
+	tt := ui.NewTester(a.filesSection, 960, 400)
+	tt.Frame()
+	first, ok := tt.Find("file-00")
+	if !ok {
+		t.Fatal("first file missing")
+	}
+	tt.Scroll(first.Center(), 0, 5000)
+	tt.Frame()
+	before, ok := tt.Find("file-98")
+	if !ok {
+		t.Fatal("could not scroll to end of tree")
+	}
+	f.Selected.Set("/file-98")
+	f.PreviewLoad.Set(LoadLoading)
+	tt.Frame()
+	f.Preview.Set("hello")
+	f.PreviewLoad.Set(LoadLoaded)
+	tt.Frame()
+	if after, ok := tt.Find("file-98"); !ok || after.Y != before.Y || !tt.HasText("hello") {
+		t.Fatalf("preview shifted tree: before=%v after=%v", before, after)
+	}
+}
+
+func TestTitleBarShowsAvailableUpdate(t *testing.T) {
+	checks := 0
+	opts := syncOpts(nil)
+	opts.CheckForUpdates = func() { checks++ }
+	a := New(opts)
+	t.Cleanup(a.markClosed)
+	tt := ui.NewTester(a.titleBar, 1160, 80)
+	tt.Frame()
+
+	const label = "Update 0.5.0 available"
+	if _, ok := tt.Find(label); ok {
+		t.Fatal("update button shown before an update is available")
+	}
+	a.SetAvailableUpdate("0.5.0")
+	tt.Frame()
+	click(t, tt, label)
+	if checks != 1 {
+		t.Fatalf("update button invoked updater %d times", checks)
+	}
+	a.SetAvailableUpdate("")
+	tt.Frame()
+	if _, ok := tt.Find(label); ok {
+		t.Fatal("update button remained after the updater cleared the release")
 	}
 }

@@ -441,6 +441,14 @@ func TestStorageViewAndThemeToggle(t *testing.T) {
 				NCPU:              8,
 				MemTotal:          8 * 1024 * 1024 * 1024,
 				Driver:            "overlay2",
+				DockerRootDir:     "/var/lib/docker",
+				DriverStatus:      [][2]string{{"Backing Filesystem", "extfs"}},
+				DefaultRuntime:    "runc",
+				CgroupDriver:      "cgroupfs",
+				LoggingDriver:     "json-file",
+				Plugins:           system.PluginsInfo{Network: []string{"bridge", "host"}},
+				SecurityOptions:   []string{"name=seccomp,profile=builtin"},
+				Warnings:          []string{"Test daemon warning"},
 				Containers:        3,
 				ContainersRunning: 2,
 				ContainersStopped: 1,
@@ -473,14 +481,37 @@ func TestStorageViewAndThemeToggle(t *testing.T) {
 	}
 
 	a := New(syncOpts(engine))
-	tt := ui.NewTester(a.view, 1040, 720)
+	tt := ui.NewTester(a.view, 1160, 980)
 	a.navigate(pageStorage)
 	tt.Frame()
 
-	for _, want := range []string{"System", "Disk usage", "Docker daemon", "Kiri Linux", "6.18.0", "overlay2", "Build cache"} {
+	for _, want := range []string{"System", "Disk usage", "Docker daemon", "Kiri Linux", "overlay2", "Build cache", "Test daemon warning"} {
 		if !tt.HasText(want) {
-			t.Errorf("storage view missing %q; texts: %v", want, tt.Texts())
+			t.Errorf("storage overview missing %q; texts: %v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("/var/lib/docker") || tt.HasText("json-file") {
+		t.Fatal("Docker details should start collapsed")
+	}
+	for _, tc := range []struct {
+		section string
+		values  []string
+	}{
+		{"Host environment", []string{"6.18.0"}},
+		{"Docker storage", []string{"/var/lib/docker", "extfs"}},
+		{"Container runtime", []string{"runc", "cgroupfs", "json-file"}},
+		{"Docker plugins", []string{"bridge, host"}},
+		{"Network and security", []string{"name=seccomp,profile=builtin"}},
+	} {
+		click(t, tt, tc.section)
+		for _, value := range tc.values {
+			if !tt.HasText(value) {
+				t.Errorf("%s missing %q", tc.section, value)
+			}
+		}
+	}
+	if tt.HasText("json-file") {
+		t.Fatal("opening another section should collapse runtime details")
 	}
 
 	click(t, tt, "Reclaim space")

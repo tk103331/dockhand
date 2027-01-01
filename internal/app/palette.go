@@ -318,49 +318,47 @@ func (a *App) commandPaletteDialog() {
 				typography.Caption(tr(lang, "No matching containers, resources, or commands.")).Style(s.Padding(8, 4))
 				return
 			}
-			activeIdx := f.ActiveIdx.Get()
-			if activeIdx < 0 || activeIdx >= len(items) {
-				activeIdx = 0
-			}
 			ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(func() float32 { return min(380, size.Get().Height-154) })).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 					for i, it := range items {
 						idx := i
 						item := it
-						active := idx == activeIdx
-						rowBg := s.Transparent
-						rowBorder := s.Transparent
-						titleCol := s.Palette.Text
-						if active {
-							rowBg = s.Palette.Accent.Alpha(0.14)
-							rowBorder = s.Palette.Accent.Alpha(0.35)
-							titleCol = s.Palette.Accent
-						}
+						active := func() bool { return f.ActiveIdx.Get() == idx }
 						row := ui.ButtonBase().OnClick(func() {
 							a.closeCommandPalette()
 							if item.Run != nil {
 								item.Run()
 							}
-						}).OnHover(func(in bool) {
-							if in && f.ActiveIdx.Peek() != idx {
-								f.ActiveIdx.Set(idx)
-							}
 						}).Key("pal:"+item.ID).Label(item.Title).
 							Style(
 								s.Width(s.Fill), s.Padding(7, 10), s.Radius(7), s.Gap(10),
 								s.Justify(s.Start), s.Align(s.Center),
-								s.Background(rowBg), s.BorderWidth(1), s.BorderColor(rowBorder),
+								s.BorderWidth(1), s.Hover(s.Background(s.Palette.Accent.Alpha(0.08))),
+								s.Dynamic(func() s.Attr {
+									if active() {
+										return s.Of(s.Background(s.Palette.Accent.Alpha(0.14)), s.BorderColor(s.Palette.Accent.Alpha(0.35)))
+									}
+									return s.Of(s.Background(s.Transparent), s.BorderColor(s.Transparent))
+								}),
 							).Tooltip(item.Title + " — " + item.Subtitle).Children(func() {
 							ui.Icon(icon.Must(item.Glyph)).Style(s.Size(15, 15), s.TextColor(s.Palette.Accent), s.NoShrink(true))
-							ui.Text(item.Title).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(titleCol), s.TextAlign(s.Start), s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+							ui.Text(item.Title).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(func() s.Color {
+								if active() {
+									return s.Palette.Accent
+								}
+								return s.Palette.Text
+							}), s.TextAlign(s.Start), s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
 							if item.Subtitle != "" {
 								ui.Text(item.Subtitle).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.End), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(210), s.NoShrink(true))
 							}
 							display.Badge(item.Category, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(s.Padding(1, 6), s.AlignSelf(s.Center), s.NoShrink(true))
 						})
-						if active {
-							row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
-						}
+						// Reveal keyboard selection without remounting the scroll view.
+						ui.Watch(active, func(selected, _ bool) {
+							if selected {
+								row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+							}
+						})
 					}
 				})
 			})

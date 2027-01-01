@@ -392,3 +392,42 @@ func TestContainerTableHelpers(t *testing.T) {
 		t.Fatal("plural mismatch")
 	}
 }
+
+func TestContainerPortPopoverOpensEachPublishedPort(t *testing.T) {
+	var opened []string
+	opts := syncOpts(nil)
+	opts.OpenExternal = func(target string) error {
+		opened = append(opened, target)
+		return nil
+	}
+	a := New(opts)
+	t.Cleanup(a.markClosed)
+	ct := container.Summary{Ports: []container.PortSummary{
+		{PublicPort: 8080, PrivatePort: 80, Type: "tcp"},
+		{PublicPort: 8443, PrivatePort: 443, Type: "tcp"},
+		{PrivatePort: 53, Type: "udp"},
+	}}
+	tt := ui.NewTester(func() { a.containerPortCell("ports", langEN, ct) }, 500, 300)
+	tt.Frame()
+	click(t, tt, "Show ports")
+	if !tt.HasText("53/udp") || len(opened) != 0 {
+		t.Fatalf("port list did not open independently: %v", tt.Texts())
+	}
+	click(t, tt, "Open http://localhost:8080")
+	click(t, tt, "Open https://localhost:8443")
+	if len(opened) != 2 || opened[0] != "http://localhost:8080" || opened[1] != "https://localhost:8443" {
+		t.Fatalf("opened %v", opened)
+	}
+}
+
+func TestLocalizedContainerStatus(t *testing.T) {
+	for input, want := range map[string]string{
+		"Up 15 minutes (healthy)":               "已运行 15 分钟 （健康）",
+		"Exited (0) 1 hour ago":                 "已退出 (0) 1 小时前",
+		"Restarting (1) Less than a second ago": "重启中 (1) 不到 1 秒前",
+	} {
+		if got := localizedContainerStatus(langZH, container.Summary{Status: input}); got != want {
+			t.Errorf("%q translated as %q, want %q", input, got, want)
+		}
+	}
+}

@@ -16,7 +16,7 @@ import (
 
 // version is the app version, matching mygo.json. Release builds may
 // override it with -ldflags "-X main.version=...".
-var version = "0.4.0"
+var version = "0.5.0"
 
 //go:embed resources/icon.png
 var appIcon []byte
@@ -38,16 +38,24 @@ func main() {
 	defer func() { _ = engine.Close() }()
 
 	a := app.New(app.Options{
-		Engine:       engine,
-		Version:      version,
-		Icon:         appIcon,
-		RuntimeOS:    runtime.GOOS,
-		SettingsPath: settingsPath,
+		Engine:          engine,
+		Version:         version,
+		Icon:            appIcon,
+		RuntimeOS:       runtime.GOOS,
+		SettingsPath:    settingsPath,
+		CheckForUpdates: updater.CheckForUpdates,
 	})
+	var unsubscribeUpdate func()
 	mygo.App.WhenReady(func() {
+		syncUpdate := func() { a.SetAvailableUpdate(updater.AvailableVersion()) }
+		unsubscribeUpdate = updater.OnChange(syncUpdate)
+		syncUpdate()
 		a.OpenWindow()
 	})
 	err := mygo.App.Run()
+	if unsubscribeUpdate != nil {
+		unsubscribeUpdate()
+	}
 	a.WaitForTerminals()
 	if err != nil {
 		log.Fatal(err)

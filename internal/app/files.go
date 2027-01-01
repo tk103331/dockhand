@@ -472,7 +472,7 @@ func renderFileTreeRow(
 	keyPrefix string,
 	lang string,
 	row fileTreeRow,
-	selectedPath string,
+	selectedPath *ui.Signal[string],
 	trailingSlash bool, wide *ui.Memo[bool],
 	onToggleDir func(string),
 	onOpenDir func(string),
@@ -480,19 +480,19 @@ func renderFileTreeRow(
 ) {
 	fullPath := row.FullPath
 	e := row.Entry
-	isSelected := selectedPath == fullPath
-
+	// Selection only changes row styling. Reading it in the tree builder
+	// would remount the list and reset its scroll position on every preview.
+	selected := func() bool { return selectedPath.Get() == fullPath }
 	rowBg := s.Transparent
-	if isSelected {
-		rowBg = s.Palette.Accent.Alpha(0.14)
-	} else if row.Index%2 == 1 {
+	if row.Index%2 == 1 {
 		rowBg = s.Palette.Background.Alpha(0.55)
 	}
-
-	rowStyle := s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(3, 8), s.Radius(5), s.Background(rowBg))
-	if !isSelected {
-		rowStyle = s.Of(rowStyle, s.Hover(s.Background(s.Palette.SurfaceHover)))
-	}
+	rowStyle := s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(3, 8), s.Radius(5), s.Dynamic(func() s.Attr {
+		if selected() {
+			return s.Background(s.Palette.Accent.Alpha(0.14))
+		}
+		return s.Of(s.Background(rowBg), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	}))
 	ui.Row().Style(rowStyle).Children(func() {
 		// Left section: indent + disclosure chevron + icon + left-aligned filename.
 		ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(4)).Children(func() {
@@ -554,10 +554,12 @@ func renderFileTreeRow(
 				if e.Dir {
 					nameStyle = s.Of(nameStyle, s.FontWeight(550))
 				}
-				if isSelected {
-					nameStyle = s.Of(nameStyle, s.TextColor(s.Palette.Accent), s.FontWeight(600))
-				}
-				ui.Text(label).Style(nameStyle)
+				ui.Text(label).Style(nameStyle, s.Dynamic(func() s.Attr {
+					if selected() {
+						return s.Of(s.TextColor(s.Palette.Accent), s.FontWeight(600))
+					}
+					return s.Attr{}
+				}))
 			})
 		})
 
@@ -584,7 +586,7 @@ func (a *App) fileToolbar(key, title string, dir, filter *ui.Signal[string], sta
 		filterField(filter, tr(lang, "Filter files")).Key(key+"-filter").Style(s.Width(155), s.MinWidth(105))
 		command := func(label, glyph, suffix string, run func()) ui.Element {
 			text := tr(lang, label)
-			return button.IconButton(text, glyph, run).Key(key+suffix).Tooltip(text).Style(s.Size(28), s.NoShrink(true))
+			return toolbarAt(1220, text, glyph, run).Key(key + suffix)
 		}
 		atRoot := func() bool { return cleanContainerPath(dir.Get()) == "/" }
 		command("Root", "folder", "-root", func() { load("/") }).Disabled(atRoot)
@@ -636,15 +638,13 @@ func (a *App) filesSection() {
 				}
 				curDir := cleanContainerPath(f.Path.Get())
 				rows := flattenFileTree(curDir, entries, f.Expanded.Get(), f.Children.Get(), f.LoadingDirs.Get(), f.Filter.Get())
-				sel := f.Selected.Get()
-
 				wide := fileTreeHeader(lang)
 				if len(rows) == 0 {
 					ui.Text(tr(lang, "No files match the filter.")).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted), s.Padding(8))
 					return
 				}
 				ui.List(rows, func(r fileTreeRow) string { return r.FullPath }, func(r fileTreeRow, _ ui.ListRow) {
-					renderFileTreeRow("file", lang, r, sel, true, wide, a.toggleContainerTreeDir, a.loadFiles, a.previewFile)
+					renderFileTreeRow("file", lang, r, f.Selected, true, wide, a.toggleContainerTreeDir, a.loadFiles, a.previewFile)
 				}).Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Label("Files")
 			})
 		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8, 10), s.Gap(4))
@@ -664,9 +664,9 @@ func (a *App) filesSection() {
 				prevText := f.Preview.Get()
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.NoShrink(true), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 					typography.Caption(sel).Selectable().Style(s.Font("monospace"), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(sel)
-					button.IconButton(tr(lang, "Download"), "download", func() { a.downloadContainerFile(sel) }).Key("files-download").Tooltip(tr(lang, "Download")).Style(s.Size(25))
+					toolbarButton(tr(lang, "Download"), "download", func() { a.downloadContainerFile(sel) }).Key("files-download")
 					if prevLoad == LoadLoaded && prevNote == "" {
-						button.CopyButton(tr(lang, "Copy"), prevText, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+						toolbarCopy(lang, "Copy", "copy", func() string { return prevText })
 					}
 				})
 				switch prevLoad {

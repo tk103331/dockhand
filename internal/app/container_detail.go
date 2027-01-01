@@ -11,6 +11,7 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/choice"
 	"github.com/ELY-Open-Source/CrychicUI/display"
+	"github.com/ELY-Open-Source/CrychicUI/icon"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo"
@@ -63,8 +64,7 @@ func (a *App) openContainerTab(id, name, tab string) {
 	if tab != "" {
 		a.detail.Tab.Set(tab)
 	}
-	a.page.Set(pageDetail)
-	a.sidebarSel.Set(string(pageDetail))
+	a.setPage(pageDetail)
 	a.notice.Set(notice{})
 	a.refreshDetail()
 	if tab == tabShell {
@@ -201,8 +201,9 @@ func (a *App) detailView() {
 	lang := a.lang.Peek()
 	d := &a.detail
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToContainers)
-		detailHeading(d.Name, "box")
+		toolbarAt(1320, tr(lang, "Back"), "arrow-left", a.backToContainers).Key("detail-back")
+		ui.Icon(icon.Must("box")).Style(s.Size(18), s.TextColor(s.Palette.Accent))
+		ui.Text(d.Name).Style(s.FontSize(17), s.FontWeight(650), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Basis(0)).Tooltip(func() string { return d.Name.Get() + " · " + d.ID.Get() })
 		ui.Dynamic(func() {
 			if d.InspectState.Get() == LoadLoaded {
 				ins := d.Inspect.Get()
@@ -219,12 +220,8 @@ func (a *App) detailView() {
 				}
 			}
 		})
-		refreshButton(lang, func() bool { return d.InspectState.Get() == LoadLoading }, a.refreshDetail)
-	})
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		typography.Caption(func() string { return tr(lang, "Container") + " " + shortID(d.ID.Get()) }).Style(s.SingleLine(true), s.Ellipsis("…")).Tooltip(d.ID)
-		ui.Spacer()
 		ui.Show(func() bool { return d.InspectState.Get() == LoadLoaded }, a.detailActions)
+		toolbarAt(1320, tr(lang, "Refresh"), "refresh-cw", a.refreshDetail).Disabled(func() bool { return d.InspectState.Get() == LoadLoading })
 	})
 
 	ui.Show(func() bool { return d.InspectState.Get() == LoadError }, func() {
@@ -271,31 +268,40 @@ func (a *App) detailActions() {
 		st := d.Inspect.Get().State
 		running := st != nil && st.Running && !st.Paused
 		paused := st != nil && st.Paused
-		ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.NoShrink(true), s.Gap(4), s.Align(s.Center)).Children(func() {
+			action := func(label, key string, run func()) {
+				b := toolbarAt(1320, tr(lang, label), actionGlyph(label), run).Key(key)
+				if label == actionRemove {
+					b.Style(s.TextColor(s.Palette.Danger))
+				}
+			}
+			secondary := func(label, glyph, key string, run func()) { toolbarAt(1320, label, glyph, run).Key(key) }
 			switch {
 			case paused:
-				a.actionButton(actionUnpause, "detail-unpause", func() { a.containerAction(d.ID.Get(), actionUnpause) })
-				a.actionButton(actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
+				action(actionUnpause, "detail-unpause", func() { a.containerAction(d.ID.Get(), actionUnpause) })
+				action(actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
 			case running:
-				a.actionButton(actionPause, "detail-pause", func() { a.containerAction(d.ID.Get(), actionPause) })
-				a.actionButton(actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
-				a.actionButton(actionRestart, "detail-restart", func() { a.containerAction(d.ID.Get(), actionRestart) })
+				action(actionPause, "detail-pause", func() { a.containerAction(d.ID.Get(), actionPause) })
+				action(actionStop, "detail-stop", func() { a.containerAction(d.ID.Get(), actionStop) })
+				action(actionRestart, "detail-restart", func() { a.containerAction(d.ID.Get(), actionRestart) })
 			default:
-				a.actionButton(actionStart, "detail-start", func() { a.containerAction(d.ID.Get(), actionStart) })
+				action(actionStart, "detail-start", func() { a.containerAction(d.ID.Get(), actionStart) })
 			}
-			secondaryAction(tr(lang, "Clone"), "copy", "detail-clone", func() {
+			toolbarDivider()
+			secondary(tr(lang, "Clone"), "copy", "detail-clone", func() {
 				a.openCloneContainer(d.Inspect.Get())
 			})
-			secondaryAction(tr(lang, "Rename"), "pencil", "detail-rename", func() {
+			secondary(tr(lang, "Rename"), "pencil", "detail-rename", func() {
 				a.openRenameForm(d.ID.Get(), d.Name.Get())
 			})
-			secondaryAction(tr(lang, "Commit"), "git-commit-horizontal", "detail-commit", func() {
+			secondary(tr(lang, "Commit"), "git-commit-horizontal", "detail-commit", func() {
 				a.openCommitForm(d.ID.Get(), d.Name.Get()+":snapshot")
 			})
-			secondaryAction(tr(lang, "Limits"), "sliders-horizontal", "detail-limits", func() {
+			secondary(tr(lang, "Limits"), "sliders-horizontal", "detail-limits", func() {
 				a.openUpdateForm(d.Inspect.Get())
 			})
-			a.actionButton(actionRemove, "detail-remove", func() {
+			toolbarDivider()
+			action(actionRemove, "detail-remove", func() {
 				a.askRemoveContainer(d.ID.Get(), d.Name.Get())
 			})
 		})
@@ -326,12 +332,12 @@ func (a *App) inspectSection() {
 			if showRaw {
 				rawLabel = tr(lang, "Summary")
 			}
-			button.CopyButton(tr(lang, "Copy docker run"), buildDockerRunCommand(ins), button.CopyButtonOptions{}).Key("detail-copy-run").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
-			button.CopyButton(tr(lang, "Copy exec"), buildDockerExecCommand(d.Name.Peek(), d.shell.shellCmd.Peek()), button.CopyButtonOptions{}).Key("detail-copy-exec").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
-			button.IconLabel(rawLabel, "code", func() {
+			toolbarCopy(lang, "Copy docker run", "play", func() string { return buildDockerRunCommand(ins) }).Key("detail-copy-run")
+			toolbarCopy(lang, "Copy exec", "terminal", func() string { return buildDockerExecCommand(d.Name.Peek(), d.shell.shellCmd.Peek()) }).Key("detail-copy-exec")
+			toolbarButton(rawLabel, "code", func() {
 				d.ShowRawJSON.Set(!d.ShowRawJSON.Get())
-			}).Key("detail-raw-json").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
-			button.CopyButton(tr(lang, "Copy ID"), insID(ins, d.ID.Peek()), button.CopyButtonOptions{}).Key("detail-copy-id").Style(s.Height(26), s.Padding(2, 8), s.FontSize(11.5))
+			}).Key("detail-raw-json")
+			toolbarCopy(lang, "Copy ID", "copy", func() string { return insID(ins, d.ID.Peek()) }).Key("detail-copy-id")
 		})
 
 		if showRaw {
@@ -339,7 +345,7 @@ func (a *App) inspectSection() {
 			rawStr := string(rawBytes)
 			layout.Panel(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-					button.CopyButton(tr(lang, "Copy JSON"), rawStr, button.CopyButtonOptions{}).Key("detail-copy-json").Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
+					toolbarCopy(lang, "Copy JSON", "code", func() string { return rawStr }).Key("detail-copy-json")
 				})
 				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 					ui.Column().Selectable().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
@@ -765,41 +771,43 @@ func localizedInspectState(lang string, st *container.State) string {
 func (a *App) logsSection() {
 	lang := a.lang.Peek()
 	d := &a.detail
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		a.sectionHeading("Container output", "scroll-text")
-		ui.Spacer()
-
-		button.CopyButton(tr(lang, "Copy"), a.visibleLogText, button.CopyButtonOptions{}).Key("logs-copy").Tooltip(tr(lang, "Copy matching lines")).Style(s.Height(26), s.Padding(2, 8))
-		button.IconLabel(tr(lang, "Export"), "download", a.exportLogs).Key("logs-export").Tooltip(tr(lang, "Export matching lines")).Style(s.Height(26), s.Padding(2, 8))
-		button.Ghost(tr(lang, "Clear"), a.clearLogs).Key("logs-clear").Style(s.Height(26), s.Padding(2, 8))
-		choice.Dropdown("Log lines", logTailOptions, d.LogsTail).Key("logs-tail").Style(s.Width(76), s.MinWidth(76), s.Height(28), s.Padding(2, 6)).OnChange(a.loadLogs)
-		ui.Show(compactWindow(), func() {
-			ui.Show(d.LogsFollow, func() {
-				button.IconButton(tr(lang, "Stop following"), "pause", a.stopFollowing).Key("logs-stop").Tooltip(tr(lang, "Stop following")).Style(s.Size(28))
-			}, func() {
-				button.IconButton(tr(lang, "Follow"), "play", a.startFollowing).Key("logs-follow").Tooltip(tr(lang, "Follow")).Style(s.Size(28))
+	options := ui.NewSignal(false)
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(5)).Children(func() {
+		filterField(d.LogsFilter, tr(lang, "Filter logs")).Key("logs-filter").Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Height(28))
+		opt := toolbarButton(tr(lang, "Log options"), "sliders-horizontal", func() { options.Set(!options.Peek()) }).Key("logs-options")
+		opt.Style(s.Dynamic(func() s.Attr {
+			if options.Get() || d.LogsStream.Get() != logStreamAll || d.LogsLevel.Get() != logLevelAll {
+				return s.Background(s.Palette.Accent.Alpha(0.15))
+			}
+			return s.Background(s.Palette.Surface)
+		}))
+		ui.Popover(opt, options, func(panel ui.Element) {
+			panel.Style(s.Width(228), s.Padding(12), s.Gap(10))
+			row := func(label string, control func()) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() { typography.Caption(tr(lang, label)); ui.Spacer(); control() })
+			}
+			row("Lines", func() {
+				choice.Dropdown("Log lines", logTailOptions, d.LogsTail).Key("logs-tail").Style(s.Width(112), s.Height(28)).OnChange(a.loadLogs)
 			})
-			button.IconButton(tr(lang, "Reload logs"), "refresh-cw", a.loadLogs).Key("logs-reload").Tooltip(tr(lang, "Reload logs")).Disabled(func() bool { return d.LogsState.Get() == LoadLoading }).Style(s.Size(28))
-		}, func() {
-			ui.Show(d.LogsFollow, func() {
-				button.Soft(tr(lang, "Stop following"), a.stopFollowing).Key("logs-stop").Style(s.Height(28), s.Padding(2, 8))
-			}, func() {
-				button.Outline(tr(lang, "Follow"), a.startFollowing).Key("logs-follow").Style(s.Height(28), s.Padding(2, 8))
+			row("Stream", func() {
+				translatedDropdown("Log stream", logStreamOptions, d.LogsStream, lang, a.loadLogs).Key("logs-stream").Style(s.Width(112), s.Height(28))
 			})
-			button.RefreshButton(tr(lang, "Reload logs"), func() bool { return d.LogsState.Get() == LoadLoading }, a.loadLogs).Key("logs-reload").Style(s.Height(28), s.Padding(2, 8))
+			row("Level", func() {
+				translatedDropdown("Log level", logLevelOptions, d.LogsLevel, lang, nil).Key("logs-level").Style(s.Width(112), s.Height(28))
+			})
+			choice.Toggle(tr(lang, "Timestamps"), d.LogsTimestamps).Key("logs-timestamps").OnChange(a.loadLogs)
+			choice.Toggle(tr(lang, "Wrap"), d.LogsWrap).Key("logs-wrap")
 		})
+		toolbarDivider()
+		toolbarCopy(lang, "Copy", "copy", a.visibleLogText).Key("logs-copy").Tooltip(tr(lang, "Copy matching lines"))
+		toolbarButton(tr(lang, "Export"), "download", a.exportLogs).Key("logs-export").Tooltip(tr(lang, "Export matching lines"))
+		toolbarButton(tr(lang, "Clear"), "eraser", a.clearLogs).Key("logs-clear")
+		toolbarDivider()
+		ui.Show(d.LogsFollow, func() {
+			toolbarButton(tr(lang, "Stop following"), "pause", a.stopFollowing).Key("logs-stop").Style(s.Background(s.Palette.Accent.Alpha(0.14)), s.TextColor(s.Palette.Accent))
+		}, func() { toolbarButton(tr(lang, "Follow"), "play", a.startFollowing).Key("logs-follow") })
+		toolbarButton(tr(lang, "Reload logs"), "refresh-cw", a.loadLogs).Key("logs-reload").Disabled(func() bool { return d.LogsState.Get() == LoadLoading })
 	})
-
-	// Filters stay mounted while the follow and reload controls change.
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		filterField(d.LogsFilter, tr(lang, "Filter logs")).Key("logs-filter").Style(s.Grow(1), s.Basis(0), s.MaxWidth(260))
-		translatedDropdown("Log stream", logStreamOptions, d.LogsStream, lang, a.loadLogs).Key("logs-stream").Style(s.Width(80), s.MinWidth(74), s.Height(28), s.Padding(2, 6))
-		translatedDropdown("Log level", logLevelOptions, d.LogsLevel, lang, nil).Key("logs-level").Style(s.Width(80), s.MinWidth(74), s.Height(28), s.Padding(2, 6))
-		choice.Toggle(tr(lang, "Timestamps"), d.LogsTimestamps).Key("logs-timestamps").OnChange(a.loadLogs)
-		choice.Toggle(tr(lang, "Wrap"), d.LogsWrap).Key("logs-wrap")
-
-	})
-
 	ui.Dynamic(func() {
 		switch d.LogsState.Get() {
 		case LoadIdle:
@@ -1035,7 +1043,7 @@ func (a *App) topSection() {
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 		a.sectionHeading("Running processes", "cpu")
 		ui.Spacer()
-		button.RefreshButton(tr(lang, "Refresh processes"), func() bool { return d.TopState.Get() == LoadLoading }, a.loadTop).Key("top-refresh").Style(s.Height(28), s.Padding(2, 8))
+		toolbarButton(tr(lang, "Refresh processes"), "refresh-cw", a.loadTop).Key("top-refresh").Disabled(func() bool { return d.TopState.Get() == LoadLoading })
 	})
 	ui.Dynamic(func() {
 		switch d.TopState.Get() {
@@ -1133,7 +1141,7 @@ func (a *App) diffSection() {
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 		a.sectionHeading("Filesystem changes", "file-diff")
 		ui.Spacer()
-		button.RefreshButton(tr(lang, "Refresh changes"), func() bool { return d.DiffState.Get() == LoadLoading }, a.loadDiff).Key("diff-refresh").Style(s.Height(28), s.Padding(2, 8))
+		toolbarButton(tr(lang, "Refresh changes"), "refresh-cw", a.loadDiff).Key("diff-refresh").Disabled(func() bool { return d.DiffState.Get() == LoadLoading })
 	})
 	ui.Dynamic(func() {
 		switch d.DiffState.Get() {
@@ -1157,7 +1165,7 @@ func (a *App) diffSection() {
 		appTable("Filesystem changes", nil, changes, func(c container.FilesystemChange) string { return c.Path }, cols, func(c container.FilesystemChange, col int) {
 			if col == 0 {
 				lbl, variant := diffKindBadge(c.Kind)
-				display.Badge(tr(lang, lbl), display.BadgeOptions{Variant: variant})
+				display.Badge(tr(lang, lbl), display.BadgeOptions{Variant: variant}).Style(s.AlignSelf(s.Center))
 				return
 			}
 			ui.Text(c.Path).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(c.Path)

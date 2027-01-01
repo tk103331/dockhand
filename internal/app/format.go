@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -107,39 +108,76 @@ func formatTime(t time.Time) string {
 // formatPorts renders a container's published ports, as "8080->80/tcp".
 // It lists at most two mappings and counts the rest.
 func formatPorts(ports []container.PortSummary) string {
-	if len(ports) == 0 {
-		return "—"
-	}
 	parts := make([]string, 0, len(ports))
 	seen := make(map[string]bool, len(ports))
 	for _, p := range ports {
-		proto := p.Type
-		if proto == "" {
-			proto = "tcp"
+		part := formatPort(p)
+		if !seen[part] {
+			seen[part] = true
+			parts = append(parts, part)
 		}
-		priv := fmt.Sprintf("%d/%s", p.PrivatePort, proto)
-		var part string
-		if p.PublicPort > 0 {
-			host := fmt.Sprintf("%d", p.PublicPort)
-			if p.IP.IsValid() && !p.IP.IsUnspecified() {
-				host = p.IP.String() + ":" + host
-			}
-			part = host + "->" + priv
-		} else {
-			part = priv
-		}
-		// The daemon reports one binding per address family; the same
-		// "8080->80/tcp" twice (IPv4 and IPv6) shows up once.
-		if seen[part] {
-			continue
-		}
-		seen[part] = true
-		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return "—"
 	}
 	if len(parts) > 2 {
 		return strings.Join(parts[:2], ", ") + fmt.Sprintf(" +%d", len(parts)-2)
 	}
 	return strings.Join(parts, ", ")
+}
+
+func formatPort(p container.PortSummary) string {
+	proto := p.Type
+	if proto == "" {
+		proto = "tcp"
+	}
+	private := fmt.Sprintf("%d/%s", p.PrivatePort, proto)
+	if p.PublicPort == 0 {
+		return private
+	}
+	host := fmt.Sprint(p.PublicPort)
+	if p.IP.IsValid() && !p.IP.IsUnspecified() {
+		host = net.JoinHostPort(p.IP.String(), host)
+	}
+	return host + "->" + private
+}
+
+var dockerStatusDuration = strings.NewReplacer(
+	"Less than a second", "不到 1 秒",
+	"About a minute", "约 1 分钟",
+	"About an hour", "约 1 小时",
+	"About a day", "约 1 天",
+	"About a week", "约 1 周",
+	"About a month", "约 1 个月",
+	"About a year", "约 1 年",
+	" seconds", " 秒", " second", " 秒",
+	" minutes", " 分钟", " minute", " 分钟",
+	" hours", " 小时", " hour", " 小时",
+	" days", " 天", " day", " 天",
+	" weeks", " 周", " week", " 周",
+	" months", " 个月", " month", " 个月",
+	" years", " 年", " year", " 年",
+	" ago", "前",
+	"(health: starting)", "（健康检查启动中）",
+	"(healthy)", "（健康）",
+	"(unhealthy)", "（异常）",
+	"(Paused)", "（已暂停）",
+)
+
+func localizedContainerStatus(lang string, ct container.Summary) string {
+	if lang != langZH {
+		return ct.Status
+	}
+	for _, prefix := range []struct{ english, chinese string }{
+		{"Up", "已运行"},
+		{"Exited", "已退出"},
+		{"Restarting", "重启中"},
+	} {
+		if ct.Status == prefix.english || strings.HasPrefix(ct.Status, prefix.english+" ") {
+			return prefix.chinese + dockerStatusDuration.Replace(strings.TrimPrefix(ct.Status, prefix.english))
+		}
+	}
+	return tr(lang, string(ct.State))
 }
 
 // formatInspectPorts renders the port bindings of an inspect response,

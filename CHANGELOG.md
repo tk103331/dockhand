@@ -4,6 +4,23 @@ All notable changes to Dockhand are documented in this file. The section of
 the current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.5.0
+
+- Standardize toolbar buttons across views. Narrow windows show icons, and
+  wide windows add labels. Detail pages highlight their parent in the sidebar.
+- Use toasts for operation results. Quick Jump supports wheel scrolling and
+  keeps the keyboard selection in view.
+- Condense the container log toolbar and group log filters in a popover.
+  Container status text is localized, and published TCP ports can be opened
+  individually from the port list.
+- Preserve file-tree scroll and expanded directories when previewing a file.
+  Show local and Docker Hub image pickers in popovers when creating containers.
+- Compact Compose cards and image detail headers. Group image information,
+  highlight selected image layers, and keep runtime settings in the Info tab.
+- Add a Docker system overview with expandable daemon, host, storage,
+  runtime, plugin, and security information.
+- Show an available version in the title bar using the existing updater.
+
 ## 0.4.0
 
 ### Highlights

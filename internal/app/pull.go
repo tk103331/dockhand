@@ -8,6 +8,7 @@ import (
 	"github.com/ELY-Open-Source/CrychicUI/button"
 	"github.com/ELY-Open-Source/CrychicUI/display"
 	"github.com/ELY-Open-Source/CrychicUI/feedback"
+	"github.com/ELY-Open-Source/CrychicUI/icon"
 	"github.com/ELY-Open-Source/CrychicUI/layout"
 	"github.com/ELY-Open-Source/CrychicUI/typography"
 	"github.com/egoist/mygo/style"
@@ -220,7 +221,7 @@ func (a *App) pullStatusBanner() {
 func (a *App) pullDialog() {
 	lang := a.lang.Peek()
 	ui.Dialog(a.pullDlgOpen, func(panel ui.Element) {
-		panel.Label(tr(lang, "Pull / Search image")).Style(style.Width(640), style.MaxWidth(720), style.Padding(16, 18), style.Gap(10))
+		panel.Label(tr(lang, "Pull / Search image")).Style(style.Width(640), style.MaxWidth(720), style.MinHeight(240), style.Padding(16, 18), style.Gap(10))
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
 			pageHeading(tr(lang, "Pull / Search image"), "layers")
 			ui.Spacer()
@@ -239,15 +240,24 @@ func (a *App) pullDialog() {
 				Style(style.Grow(1), style.Basis(0), style.Background(style.Palette.Background), style.Padding(7, 12))
 			refInput.Disabled(a.pullRunning)
 			button.LoadingButton(tr(lang, "Pull"), a.pullRunning, a.pullImage).Key("pull-btn").Disabled(a.pullRunning)
-			button.IconLabel(tr(lang, "Search Hub"), "search", a.searchHub).Key("hub-search-btn").Disabled(a.pullRunning)
+			toolbarButton(tr(lang, "Search Hub"), "search", a.searchHub).Key("hub-search-btn").Disabled(a.pullRunning)
 			ui.Show(a.pullRunning, func() {
 				button.Outline(tr(lang, "Cancel pull"), a.stopPull).Key("pull-cancel")
 			})
 		})
 
+		hasPullStatus := func() bool {
+			return a.pullRunning.Get() || a.pullErr.Get() != "" || len(a.pullStatus.Get()) > 0
+		}
+		ui.Show(func() bool { return !a.hubSearch.Open.Get() && !hasPullStatus() }, func() {
+			ui.Column().Style(style.Width(style.Fill), style.MinHeight(130), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+				ui.Icon(icon.Must("search")).Style(style.Size(28), style.TextColor(style.Palette.TextMuted))
+				typography.Caption(tr(lang, "Enter an image name to pull it, or search Docker Hub by keyword."))
+			})
+		})
 		a.hubSearchPanel()
 
-		ui.Show(func() bool { return a.pullRunning.Get() || a.pullErr.Get() != "" || len(a.pullStatus.Get()) > 0 }, func() {
+		ui.Show(hasPullStatus, func() {
 			layout.Panel(func() {
 				ui.Show(a.pullRunning, func() {
 					ui.Text(func() string {

@@ -24,6 +24,7 @@ import (
 // the status bar, with the confirmation and modal dialogs on top.
 func (a *App) view() {
 	a.watchListQueries()
+	a.noticeView()
 	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Palette.Background))
 	root.Children(func() {
 		a.titleBar()
@@ -149,7 +150,6 @@ func (a *App) mainPane() {
 		}
 		return style.Padding(14, 18)
 	}), style.Gap(8)).Children(func() {
-		a.noticeView()
 		ui.DynamicOn(func() pageLang {
 			return pageLang{page: a.page.Get(), lang: a.lang.Get(), revision: a.detailRevision.Get()}
 		}, func(pl pageLang) {
@@ -310,6 +310,15 @@ func (a *App) titleBar() {
 		// Right-side utility controls: language and theme switches.
 		ui.Row().Style(style.Align(style.Center), style.Gap(4), style.NoShrink(true)).Children(func() {
 			ui.Dynamic(func() {
+				version := a.availableUpdate.Get()
+				if version == "" || a.checkForUpdates == nil {
+					return
+				}
+				label := trf(a.lang.Get(), "Update %s available", version)
+				toolbarAt(1060, label, "download", a.checkForUpdates).Key("titlebar-update").
+					Style(style.Height(26), style.TextColor(style.Palette.Accent), style.Background(style.Palette.Accent.Alpha(0.10)))
+			})
+			ui.Dynamic(func() {
 				langLabel := "EN"
 				langTip := "Switch language to 简体中文"
 				if a.lang.Get() == langZH {
@@ -350,33 +359,38 @@ func (a *App) sidebar() {
 		return 184
 	}), style.NoShrink(true), style.Height(style.Fill), style.Padding(10, 5), style.Gap(8), style.Background(style.Palette.Surface))
 	side.Children(func() {
-		// The detail pages keep their own selection values ("detail", etc.), which
-		// no sidebar item matches, so clicking "Containers" to go back fires
-		// OnChange (a click on an already-selected item is otherwise a no-op).
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
 			ui.DynamicOn(a.lang.Get, func(lang string) {
+				item := func(page Page, glyph, label string) ui.Element {
+					// A click on the highlighted parent must also return from its detail page.
+					return ui.SidebarItem(string(page), icon.Must(glyph), tr(lang, label)).OnClick(func() {
+						if a.page.Peek() != page {
+							a.navigate(page)
+						}
+					})
+				}
 				sb := ui.Sidebar(a.sidebarSel, func() {
 					ui.SidebarSection("Docker", nil, func() {
-						ui.SidebarItem(string(pageContainers), icon.Must("box"), tr(lang, "Containers")).Children(func() {
+						item(pageContainers, "box", "Containers").Children(func() {
 							a.sidebarCount(a.containersState, func() int { return len(a.containers.Get()) })
 						})
-						ui.SidebarItem(string(pageCompose), icon.Must("boxes"), tr(lang, "Compose")).Children(func() {
+						item(pageCompose, "boxes", "Compose").Children(func() {
 							a.sidebarCount(a.containersState, func() int { return len(composeProjectsOf(a.containers.Get())) })
 						})
-						ui.SidebarItem(string(pageImages), icon.Must("layers"), tr(lang, "Images")).Children(func() {
+						item(pageImages, "layers", "Images").Children(func() {
 							a.sidebarCount(a.imagesState, func() int { return len(imageRowsOf(a.images.Get())) })
 						})
-						ui.SidebarItem(string(pageVolumes), icon.Must("database"), tr(lang, "Volumes")).Children(func() {
+						item(pageVolumes, "database", "Volumes").Children(func() {
 							a.sidebarCount(a.volumesState, func() int { return len(a.volumes.Get()) })
 						})
-						ui.SidebarItem(string(pageBuilds), icon.Must("hammer"), tr(lang, "Builds")).Children(func() {
+						item(pageBuilds, "hammer", "Builds").Children(func() {
 							a.sidebarCount(a.buildsState, func() int { return len(a.builds.Get()) })
 						})
-						ui.SidebarItem(string(pageNetworks), icon.Must("network"), tr(lang, "Networks")).Children(func() {
+						item(pageNetworks, "network", "Networks").Children(func() {
 							a.sidebarCount(a.networksState, func() int { return len(a.networks.Get()) })
 						})
-						ui.SidebarItem(string(pageEvents), icon.Must("activity"), tr(lang, "Events"))
-						ui.SidebarItem(string(pageStorage), icon.Must("hard-drive"), tr(lang, "System"))
+						item(pageEvents, "activity", "Events")
+						item(pageStorage, "hard-drive", "System")
 					})
 				}).Style(style.Grow(1), style.Width(style.Fill)).Label("Views")
 				sb.OnChange(func() {
@@ -427,6 +441,9 @@ func (a *App) statusBar() {
 				default:
 					display.StatusBadge(tr(lang, "Connecting…"), false).Style(style.AlignSelf(style.Center))
 				}
+				switchLabel := tr(lang, "Switch Docker daemon")
+				button.IconButton(switchLabel, "arrow-left-right", a.openEndpointSwitcher).
+					Key("switch-daemon").Style(style.Size(22), style.AlignSelf(style.Center), style.NoShrink(true), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(switchLabel)
 				if host := a.Host(); host != "" {
 					if engineLabel := friendlyDaemonName(host, a.systemInfo.Get().OperatingSystem); engineLabel != "" {
 						display.Badge(engineLabel, display.BadgeOptions{Variant: display.BadgeNeutral}).Style(style.AlignSelf(style.Center), style.Padding(1, 6))
@@ -435,7 +452,6 @@ func (a *App) statusBar() {
 				}
 			})
 		})
-		button.IconButton("Switch daemon", "arrow-left-right", a.openEndpointSwitcher).Key("switch-daemon").Style(style.Size(22), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(a.t("Switch Docker daemon"))
 		ui.Dynamic(func() {
 			lang := a.lang.Get()
 			choice.Toggle(tr(lang, "Auto-refresh"), a.autoRefresh).Key("auto-refresh").OnChange(a.persistSettings).Style(style.NoShrink(true))
@@ -444,33 +460,46 @@ func (a *App) statusBar() {
 	})
 }
 
-// noticeView shows the outcome of the last action until it is dismissed or
-// another navigation happens.
+// noticeView keeps the latest action result above the page without shifting it.
 func (a *App) noticeView() {
+	const id = "action-result"
+	ui.ToastViewportBase(func(v ui.Element) {
+		v.Style(style.Position(style.Absolute), style.Bottom(40), style.Right(18), style.Gap(8))
+	}, func(t ui.ToastParts) {
+		mark, color := "circle-check", style.Palette.Success
+		if t.Type == "error" {
+			mark, color = "circle-alert", style.Palette.Danger
+		}
+		t.Root.Style(style.Direction(style.Horizontal), style.Align(style.Center), style.MaxWidth(480), style.Gap(8), style.Padding(8, 12), style.Radius(8), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(color.Alpha(0.5)), style.Shadow(style.BoxShadow{Y: 4, Blur: 16, Color: style.RGBA(0, 0, 0, 0.16)}))
+		ui.Icon(icon.Must(mark)).Style(style.Size(16), style.TextColor(color), style.NoShrink(true))
+		ui.Text(t.Title).Style(style.FontSize(12.5), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+		if t.Action != "" {
+			t.ActionButton().Key("notice-details").Style(style.NoShrink(true)).Children(func() { ui.Text(t.Action) })
+		}
+		label := a.t("Dismiss")
+		t.CloseButton().Label(label).Style(style.NoShrink(true)).Children(func() { ui.Text(label) })
+	})
 	ui.Dynamic(func() {
 		n := a.notice.Get()
+		c := ui.Current()
 		if n.text == "" {
+			c.CloseToast(id)
 			return
 		}
-		lang := a.lang.Get()
-
-		mark := "circle-check"
-		color := style.Palette.Success
-		if n.err {
-			mark = "circle-alert"
-			color = style.Palette.Danger
-		}
-		row := ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(6, 10), style.Radius(8), style.Gap(8), style.Align(style.Center), style.Background(color.Alpha(0.12)), style.BorderWidth(1), style.BorderColor(color.Alpha(0.35)))
-		row.Children(func() {
-			ui.Icon(icon.Must(mark)).Style(style.Size(16, 16), style.TextColor(color))
-			ui.Text(n.text).Selectable().Style(style.FontSize(12.5), style.Grow(1), style.Basis(0), style.SingleLine(true), style.Ellipsis("…")).Tooltip(n.text)
-			if n.err || n.details != "" {
-				button.Outline(tr(lang, "Details"), func() { a.noticeDetails.Set(&n) }).Key("notice-details").Style(style.Height(24), style.Padding(2, 8), style.FontSize(12), style.NoShrink(true))
-			}
-			button.Ghost(tr(lang, "Dismiss"), func() {
+		t := ui.Toast{ID: id, Title: n.text, OnClose: func() {
+			if a.notice.Peek() == n {
 				a.notice.Set(notice{})
-			}).Style(style.Height(22), style.Padding(2, 8), style.FontSize(11.5))
-		})
+			}
+		}}
+		if n.err {
+			t.Type = "error"
+		}
+		if n.err || n.details != "" {
+			t.Timeout = 8 * time.Second
+			t.Action = tr(a.lang.Get(), "Details")
+			t.OnAction = func() { a.noticeDetails.Set(&n) }
+		}
+		c.AddToast(t)
 	})
 }
 
@@ -652,16 +681,12 @@ func pageHeading(title, glyph string) {
 
 func refreshButton(lang string, busy func() bool, run func()) ui.Element {
 	label := tr(lang, "Refresh")
-	return button.IconButton(label, "refresh-cw", run).Disabled(busy).Style(style.Size(30), style.NoShrink(true)).Tooltip(label)
+	return toolbarButton(label, "refresh-cw", run).Disabled(busy)
 }
 
 // Secondary commands keep their accessible names when there is only room for icons.
 func secondaryAction(label, glyph, key string, run func()) {
-	ui.Show(compactWindow(), func() {
-		button.IconButton(label, glyph, run).Key(key).Style(style.Size(27), style.NoShrink(true), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(label)
-	}, func() {
-		button.IconLabel(label, glyph, run).Key(key).Style(style.Height(26), style.Padding(1, 5), style.Gap(4), style.FontSize(12), style.BorderWidth(0), style.Background(style.Transparent)).Tooltip(label)
-	})
+	toolbarButton(label, glyph, run).Key(key)
 }
 
 // sectionHeading pairs the card title with its Lucide symbol.
@@ -759,19 +784,10 @@ func appTable[T any, K comparable](
 }
 
 func bulkAction(label, glyph, key string, danger bool, run func()) {
-	size := ui.Current().Size()
-	ui.Show(func() bool { return size.Get().Width < 1070 }, func() {
-		btn := button.IconButton(label, glyph, run).Key(key).Tooltip(label).Style(style.Size(26), style.NoShrink(true), style.Background(style.Transparent), style.BorderWidth(0))
-		if danger {
-			btn.Style(style.TextColor(style.Palette.Danger))
-		}
-	}, func() {
-		makeBtn := button.Outline[string]
-		if danger {
-			makeBtn = button.Destructive[string]
-		}
-		makeBtn(label, run).Key(key).Style(style.Height(26), style.AlignSelf(style.Center), style.Padding(2, 8), style.FontSize(11.5))
-	})
+	btn := toolbarAt(1150, label, glyph, run).Key(key)
+	if danger {
+		btn.Style(style.TextColor(style.Palette.Danger))
+	}
 }
 
 // Count only visible keys, the same scope as Select All and bulk actions.
@@ -844,7 +860,7 @@ func (a *App) selectAllControl(key string, keys []string, selected *ui.Signal[ma
 		glyph = "square-minus"
 		col = style.Palette.Accent
 	}
-	button.IconLabel(label, glyph, func() {
+	toolbarButton(label, glyph, func() {
 		if allSelected {
 			updateMap(selected, func(m map[string]bool) {
 				for _, k := range keys {
@@ -858,11 +874,7 @@ func (a *App) selectAllControl(key string, keys []string, selected *ui.Signal[ma
 				}
 			})
 		}
-	}).Key(key).Style(
-		style.Height(26), style.AlignSelf(style.Center), style.Padding(2, 6), style.Gap(5),
-		style.FontSize(11.5), style.BorderWidth(0),
-		style.Background(style.Transparent), style.TextColor(col),
-	)
+	}).Key(key).Style(style.TextColor(col))
 }
 
 // containerName returns the container's first name without Docker's leading slash.

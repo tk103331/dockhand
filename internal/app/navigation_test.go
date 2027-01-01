@@ -130,9 +130,33 @@ func TestSidebarFromDetailStopsLogs(t *testing.T) {
 	sched.waitFor(t, "log cancel", canceled.Load)
 }
 
-// TestSidebarContainersFromDetailReturnsToList is the regression test for the
-// sidebar no-op: on the detail page the Containers item was pre-selected, so
-// clicking it did not fire Changed. It must return to the list.
+func TestSidebarSelectsParentMenuForDetails(t *testing.T) {
+	a := New(syncOpts(nil))
+	t.Cleanup(a.markClosed)
+	tt := ui.NewTester(a.sidebar, 350, 620)
+	for _, tc := range []struct {
+		detail Page
+		parent Page
+		label  string
+	}{
+		{pageDetail, pageContainers, "Containers"},
+		{pageComposeDetail, pageCompose, "Compose"},
+		{pageImageDetail, pageImages, "Images"},
+		{pageVolumeDetail, pageVolumes, "Volumes"},
+		{pageNetworkDetail, pageNetworks, "Networks"},
+	} {
+		a.setPage(tc.detail)
+		tt.Frame()
+		if item, ok := tt.AccessByRole(ui.RoleTreeItem, tc.label); !ok || !item.Selected {
+			t.Fatalf("%s: sidebar item %q is not selected", tc.detail, tc.label)
+		}
+		click(t, tt, tc.label)
+		if got := a.Page(); got != tc.parent {
+			t.Fatalf("clicking %q from %s opened %s", tc.label, tc.detail, got)
+		}
+	}
+}
+
 func TestSidebarContainersFromDetailReturnsToList(t *testing.T) {
 	engine := detailEngine(func(context.Context, string, docker.LogOptions) (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader("log line\n")), nil

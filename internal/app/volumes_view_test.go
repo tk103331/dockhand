@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/moby/moby/api/types/volume"
@@ -186,6 +187,11 @@ func TestVolumeRemoveAsksForConfirmation(t *testing.T) {
 	}
 	if a.VolumeState() != LoadLoaded {
 		t.Fatalf("volumes not refreshed: %v", a.VolumeState())
+	}
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+	if tt.HasText("Removed volume pgdata.") || a.notice.Get().text != "" {
+		t.Fatal("volume removal toast did not expire")
 	}
 }
 

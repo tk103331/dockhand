@@ -126,9 +126,9 @@ func (a *App) imagesView() {
 			Key("images-usage-filter").
 			Style(s.Width(92), s.MinWidth(80), s.Height(30), s.Padding(2, 6))
 	}, func() {
-		button.LoadingButton(tr(lang, "Load .tar"), a.imgTransferBusy, a.loadImageTar).Key("images-load").Disabled(a.imgTransferBusy)
-		button.LoadingButton(tr(lang, "Prune"), a.pruning, a.askPruneImages).Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded || len(a.images.Get()) == 0 })
-		button.Solid(tr(lang, "Pull image"), a.openPullDialog).Key("images-open-pull")
+		toolbarButton(tr(lang, "Load .tar"), "upload", a.loadImageTar).Key("images-load").Disabled(a.imgTransferBusy)
+		toolbarButton(tr(lang, "Prune"), "eraser", a.askPruneImages).Disabled(func() bool { return a.pruning.Get() || a.imagesState.Get() != LoadLoaded || len(a.images.Get()) == 0 })
+		toolbarButton(tr(lang, "Pull image"), "download", a.openPullDialog).Key("images-open-pull")
 	})
 	a.pullStatusBanner()
 
@@ -388,8 +388,7 @@ func (a *App) removeImage(ref string) {
 			} else {
 				if a.page.Peek() == pageImageDetail && a.imgDetail.Ref.Peek() == ref {
 					a.leavePage()
-					a.page.Set(pageImages)
-					a.sidebarSel.Set(string(pageImages))
+					a.setPage(pageImages)
 				}
 				a.notice.Set(notice{text: a.trf("Removed image %s.", ref)})
 			}
@@ -466,8 +465,7 @@ func (a *App) openImage(r imageRow) {
 	d.Err.Set("")
 	d.ErrKind.Set(docker.Kind(""))
 	a.syncImageFiles(true)
-	a.page.Set(pageImageDetail)
-	a.sidebarSel.Set(string(pageImageDetail))
+	a.setPage(pageImageDetail)
 	a.notice.Set(notice{})
 	a.refreshImageDetail()
 }
@@ -505,8 +503,7 @@ func (a *App) syncImageFiles(opening bool) {
 func (a *App) backToImages() {
 	a.imgDetail.Seq++
 	a.imgDetail.files.stop()
-	a.page.Set(pageImages)
-	a.sidebarSel.Set(string(pageImages))
+	a.setPage(pageImages)
 	a.notice.Set(notice{})
 	a.RefreshImages()
 }
@@ -589,30 +586,34 @@ func cleanLayerCmd(cmd string) string {
 func (a *App) imageDetailView() {
 	lang := a.lang.Peek()
 	d := &a.imgDetail
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(10)).Children(func() {
-		button.IconLabel(tr(lang, "Back"), "arrow-left", a.backToImages)
+	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(5)).Children(func() {
+		toolbarAt(1250, tr(lang, "Back"), "arrow-left", a.backToImages)
 		detailHeading(d.Ref, "layers")
-		button.Solid(tr(lang, "Run"), func() { a.openCreateFormWithImage(d.Ref.Get()) }).Key("img-detail-run")
+		toolbarAt(1250, tr(lang, "Run"), "play", func() { a.openCreateFormWithImage(d.Ref.Get()) }).Key("img-detail-run")
 		ui.Show(func() bool {
 			r := d.Ref.Get()
 			return r != "" && !strings.HasPrefix(r, "sha256:") && !strings.HasPrefix(r, "<none>")
 		}, func() {
-			secondaryAction(tr(lang, "Pull update"), "download", "img-detail-pull", func() {
+			toolbarAt(1250, tr(lang, "Pull update"), "download", func() {
 				ref := d.Ref.Get()
 				a.backToImages()
 				a.pullRef.Set(ref)
 				a.pullImage()
-			})
+			}).Key("img-detail-pull")
 		})
-		secondaryAction(tr(lang, "Add tag"), "tag", "img-detail-tag", func() { a.openImageTagForm(d.Ref.Get()) })
-		button.IconButton(tr(lang, "Save .tar"), "save", func() { a.saveImageTar(d.Ref.Get()) }).Key("img-detail-save").Tooltip(tr(lang, "Save .tar")).Style(s.Size(29)).Disabled(a.imgTransferBusy)
-		refreshButton(lang, func() bool { return d.State.Get() == LoadLoading }, a.refreshImageDetail)
-	})
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-		typography.Caption(func() string { return tr(lang, "Image") + " " + shortImageID(d.ID.Get()) }).Style(s.SingleLine(true))
-		ui.Spacer()
-		button.CopyButton(tr(lang, "Copy ID"), d.ID, button.CopyButtonOptions{}).Style(s.Height(24), s.Padding(1, 8), s.FontSize(11.5))
-		a.actionButton(actionRemove, "img-detail-remove", func() { a.askRemoveImage(d.Ref.Get()) }).Disabled(func() bool { return a.pendingImg.Get()[d.Ref.Get()] != "" })
+		toolbarAt(1250, tr(lang, "Add tag"), "tag", func() { a.openImageTagForm(d.Ref.Get()) }).Key("img-detail-tag")
+		toolbarAt(1250, tr(lang, "Save .tar"), "save", func() { a.saveImageTar(d.Ref.Get()) }).Key("img-detail-save").Tooltip(tr(lang, "Save .tar")).Disabled(a.imgTransferBusy)
+		c := ui.Current()
+		toolbarAt(1250, tr(lang, "Copy ID"), "copy", func() {
+			c.WriteClipboard(d.ID.Peek())
+			c.Toast(tr(lang, "Copied"))
+		}).Key("img-detail-copy-id")
+		toolbarAt(1250, tr(lang, "Refresh"), "refresh-cw", a.refreshImageDetail).
+			Key("img-detail-refresh").Disabled(func() bool { return d.State.Get() == LoadLoading })
+		toolbarDivider()
+		toolbarAt(1250, tr(lang, actionRemove), "trash-2", func() { a.askRemoveImage(d.Ref.Get()) }).
+			Key("img-detail-remove").Style(s.TextColor(s.Palette.Danger)).
+			Disabled(func() bool { return a.pendingImg.Get()[d.Ref.Get()] != "" })
 	})
 
 	ui.Dynamic(func() {
@@ -656,53 +657,76 @@ func (a *App) imageDetailView() {
 func (a *App) imageInfoSection() {
 	lang := a.lang.Peek()
 	d := &a.imgDetail
+	size := ui.Current().Size()
+	wide := func() bool { return size.Get().Width >= 1120 && d.Inspect.Get().Config != nil }
 	ui.Dynamic(func() {
 		ins := d.Inspect.Get()
 		users := imageUsers(a.containers.Get(), ins.ID, d.Ref.Get())
-		layout.Panel(func() {
-			a.sectionHeading("Image details", "layers")
-			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-					inspectRow("ID", ins.ID, true)
-					if len(ins.RepoTags) > 0 {
-						inspectRow(tr(lang, "Tags"), strings.Join(ins.RepoTags, ", "), false)
-					}
-					platform := strings.Trim(ins.Os+"/"+ins.Architecture, "/")
-					if ins.Variant != "" {
-						platform += "/" + ins.Variant
-					}
-					if platform != "" {
-						inspectRow(tr(lang, "Platform"), platform, false)
-					}
-					inspectRow(tr(lang, "Size"), formatBytes(ins.Size), false)
-					inspectRow(tr(lang, "Created"), formatTimeRFC3339(ins.Created), false)
-					if ins.Config != nil {
-						if len(ins.Config.Entrypoint) > 0 {
-							inspectRow(tr(lang, "Entrypoint"), strings.Join(ins.Config.Entrypoint, " "), true)
-						}
-						if len(ins.Config.Cmd) > 0 {
-							inspectRow(tr(lang, "Command"), strings.Join(ins.Config.Cmd, " "), true)
-						}
-						if ins.Config.WorkingDir != "" {
-							inspectRow(tr(lang, "Working dir"), ins.Config.WorkingDir, true)
-						}
-						user := strings.TrimSpace(ins.Config.User)
-						if user == "" {
-							user = "root"
-						}
-						inspectRow(tr(lang, "User"), user, false)
-						if len(ins.Config.ExposedPorts) > 0 {
-							ports := make([]string, 0, len(ins.Config.ExposedPorts))
-							for p := range ins.Config.ExposedPorts {
-								ports = append(ports, p)
-							}
-							sort.Strings(ports)
-							inspectRow(tr(lang, "Exposed"), strings.Join(ports, ", "), true)
-						}
-					}
+		card := func(title, glyph string, content func()) ui.Element {
+			return layout.Panel(func() {
+				a.sectionHeading(title, glyph)
+				content()
+			}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
+		}
 
-					ui.Box().Style(s.Height(6))
-					a.sectionHeading("Used by", "box")
+		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				summaryCardWidth := s.Dynamic(func() s.Attr {
+					if wide() {
+						return s.Of(s.Width(s.Auto), s.MinWidth(0), s.Grow(1), s.Basis(0))
+					}
+					return s.Width(s.Fill)
+				})
+				ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Stretch), s.Direction(func() s.Axis {
+					if wide() {
+						return s.Horizontal
+					}
+					return s.Vertical
+				})).Children(func() {
+					card("Image details", "layers", func() {
+						inspectRow("ID", ins.ID, true)
+						if len(ins.RepoTags) > 0 {
+							inspectRow(tr(lang, "Tags"), strings.Join(ins.RepoTags, ", "), false)
+						}
+						platform := strings.Trim(ins.Os+"/"+ins.Architecture, "/")
+						if ins.Variant != "" {
+							platform += "/" + ins.Variant
+						}
+						if platform != "" {
+							inspectRow(tr(lang, "Platform"), platform, false)
+						}
+						inspectRow(tr(lang, "Size"), formatBytes(ins.Size), false)
+						inspectRow(tr(lang, "Created"), formatTimeRFC3339(ins.Created), false)
+					}).Style(summaryCardWidth)
+					if ins.Config != nil {
+						card("How it runs", "terminal", func() {
+							if len(ins.Config.Entrypoint) > 0 {
+								inspectRow(tr(lang, "Entrypoint"), strings.Join(ins.Config.Entrypoint, " "), true)
+							}
+							if len(ins.Config.Cmd) > 0 {
+								inspectRow(tr(lang, "Command"), strings.Join(ins.Config.Cmd, " "), true)
+							}
+							if ins.Config.WorkingDir != "" {
+								inspectRow(tr(lang, "Working dir"), ins.Config.WorkingDir, true)
+							}
+							user := strings.TrimSpace(ins.Config.User)
+							if user == "" {
+								user = "root"
+							}
+							inspectRow(tr(lang, "User"), user, false)
+							if len(ins.Config.ExposedPorts) > 0 {
+								ports := make([]string, 0, len(ins.Config.ExposedPorts))
+								for p := range ins.Config.ExposedPorts {
+									ports = append(ports, p)
+								}
+								sort.Strings(ports)
+								inspectRow(tr(lang, "Exposed"), strings.Join(ports, ", "), true)
+							}
+						}).Style(summaryCardWidth)
+					}
+				})
+
+				card("Used by", "box", func() {
 					if len(users) == 0 {
 						typography.Caption(tr(lang, "No containers currently use this image."))
 					} else {
@@ -716,37 +740,37 @@ func (a *App) imageInfoSection() {
 							})
 						}
 					}
+				})
 
-					if ins.Config != nil && len(ins.Config.Env) > 0 {
-						ui.Box().Style(s.Height(6))
-						a.sectionHeading("Environment", "key")
+				if ins.Config != nil && len(ins.Config.Env) > 0 {
+					card("Environment", "key", func() {
 						envs := append([]string(nil), ins.Config.Env...)
 						sort.Strings(envs)
 						for _, kv := range envs {
 							k, v, ok := strings.Cut(kv, "=")
 							if !ok {
-								inspectRow(kv, "", true)
+								inspectImageProperty(kv, "")
 							} else {
-								inspectRow(k, v, true)
+								inspectImageProperty(k, v)
 							}
 						}
-					}
+					})
+				}
 
-					if ins.Config != nil && len(ins.Config.Labels) > 0 {
-						ui.Box().Style(s.Height(6))
-						a.sectionHeading("Labels", "tag")
+				if ins.Config != nil && len(ins.Config.Labels) > 0 {
+					card("Labels", "tag", func() {
 						keys := make([]string, 0, len(ins.Config.Labels))
 						for k := range ins.Config.Labels {
 							keys = append(keys, k)
 						}
 						sort.Strings(keys)
 						for _, k := range keys {
-							inspectRow(k, ins.Config.Labels[k], true)
+							inspectImageProperty(k, ins.Config.Labels[k])
 						}
-					}
-					if ins.Config != nil && len(ins.Config.Volumes) > 0 {
-						ui.Box().Style(s.Height(6))
-						a.sectionHeading("Volumes", "database")
+					})
+				}
+				if ins.Config != nil && len(ins.Config.Volumes) > 0 {
+					card("Volumes", "database", func() {
 						vols := make([]string, 0, len(ins.Config.Volumes))
 						for vp := range ins.Config.Volumes {
 							vols = append(vols, vp)
@@ -755,10 +779,18 @@ func (a *App) imageInfoSection() {
 						for _, vp := range vols {
 							inspectRow(tr(lang, "Mount"), vp, true)
 						}
-					}
-				})
+					})
+				}
 			})
-		}).Style(s.Width(s.Fill), s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(10, 12), s.Gap(6))
+		})
+	})
+}
+
+// Allow configuration keys to wrap independently of their values.
+func inspectImageProperty(key, value string) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).Children(func() {
+		ui.Text(key).Selectable().Style(s.Width(180), s.NoShrink(true), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted)).Tooltip(key)
+		ui.Text(value).Selectable().Style(s.MinWidth(0), s.Grow(1), s.Basis(0), s.Font("monospace"), s.FontSize(11.5)).Tooltip(value)
 	})
 }
 
@@ -872,6 +904,7 @@ func splitImageLayers(hist []image.HistoryResponseItem) imageLayerSplit {
 
 func (a *App) imageLayersSection() {
 	d := &a.imgDetail
+	selectedLayer := ui.NewSignal(0)
 	ui.Dynamic(func() {
 		hist := d.History.Get()
 		ins := d.Inspect.Get()
@@ -912,7 +945,7 @@ func (a *App) imageLayersSection() {
 						fmt.Sprintf("%d %s · %s", sp.AddedFS, tr(lang, "layers"), formatBytes(sp.AddedSize)),
 						sp.Added,
 						s.Palette.Accent,
-						lang,
+						lang, selectedLayer,
 					)
 				}
 
@@ -923,18 +956,15 @@ func (a *App) imageLayersSection() {
 						fmt.Sprintf("%d %s · %s", sp.BaseFS, tr(lang, "layers"), formatBytes(sp.BaseSize)),
 						sp.Base,
 						s.Palette.TextMuted,
-						lang,
+						lang, selectedLayer,
 					)
 				}
-
-				// Bottom "How it runs" runtime configuration panel.
-				a.imageRuntimePanel(ins, lang)
 			})
 		})
 	})
 }
 
-func (a *App) imageLayerGroupPanel(title, meta string, steps []imageLayerStep, barColor s.Color, lang string) {
+func (a *App) imageLayerGroupPanel(title, meta string, steps []imageLayerStep, barColor s.Color, lang string, selectedLayer *ui.Signal[int]) {
 	layout.Panel(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 			typography.Heading(title, 5).Style(s.SingleLine(true), s.FontWeight(600))
@@ -952,13 +982,29 @@ func (a *App) imageLayerGroupPanel(title, meta string, steps []imageLayerStep, b
 				if st.Created > 0 {
 					tip += "\n" + formatUnix(st.Created)
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(5, 6), s.Radius(5), s.Background(rowBg)).Children(func() {
+				ui.ButtonBase().Key(fmt.Sprintf("image-layer-%d", st.Num)).
+					Label(fmt.Sprintf("%d · %s", st.Num, st.Command)).
+					Tooltip(tip).OnClick(func() {
+					if selectedLayer.Peek() == st.Num {
+						selectedLayer.Set(0)
+					} else {
+						selectedLayer.Set(st.Num)
+					}
+				}).
+					Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10), s.Padding(5, 6), s.Radius(5),
+						s.Hover(s.Background(s.Palette.Accent.Alpha(0.08))),
+						s.Dynamic(func() s.Attr {
+							if selectedLayer.Get() == st.Num {
+								return s.Of(s.Background(s.Palette.Accent.Alpha(0.18)), s.Hover(s.Background(s.Palette.Accent.Alpha(0.24))))
+							}
+							return s.Background(rowBg)
+						})).Children(func() {
 					ui.Text(fmt.Sprintf("%d", st.Num)).Style(s.Width(24), s.NoShrink(true), s.Font("monospace"), s.FontSize(11.5), s.TextAlign(s.End), s.TextColor(s.Palette.TextMuted), s.FontFeatures("tnum"))
 					cmdColor := s.Palette.Text
 					if st.Size <= 0 {
 						cmdColor = s.Palette.TextMuted
 					}
-					ui.Text(st.Command).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(cmdColor), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…")).Tooltip(tip)
+					ui.Text(st.Command).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(cmdColor), s.Grow(1), s.Basis(0), s.SingleLine(true), s.Ellipsis("…"))
 
 					// Right column: size + proportional bar, or "Config" for 0-byte metadata steps.
 					ui.Column().Style(s.Width(104), s.NoShrink(true), s.Align(s.End), s.Gap(3)).Children(func() {
@@ -980,52 +1026,6 @@ func (a *App) imageLayerGroupPanel(title, meta string, steps []imageLayerStep, b
 			}
 		})
 	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(4))
-}
-
-func (a *App) imageRuntimePanel(ins image.InspectResponse, lang string) {
-	layout.Panel(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(0, 0, 4, 0), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0)).Children(func() {
-			typography.Heading(tr(lang, "How it runs"), 5).Style(s.SingleLine(true), s.FontWeight(600))
-			ui.Spacer()
-			typography.Caption(tr(lang, "Image settings")).Style(s.SingleLine(true))
-		})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-			if ins.ID != "" {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-					typography.Caption("ID").Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
-					ui.Text(ins.ID).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Basis(0)).Tooltip(ins.ID)
-					button.CopyButton(tr(lang, "Copy"), ins.ID, button.CopyButtonOptions{}).Key("img-rt-copy-id").Style(s.Height(20), s.Padding(0, 6), s.FontSize(11))
-				})
-			}
-			if ins.Config != nil {
-				runParts := append([]string(nil), ins.Config.Entrypoint...)
-				runParts = append(runParts, ins.Config.Cmd...)
-				if len(runParts) > 0 {
-					inspectRow(tr(lang, "Run"), strings.Join(runParts, " "), true)
-				}
-				if ins.Config.WorkingDir != "" {
-					inspectRow(tr(lang, "Working dir"), ins.Config.WorkingDir, true)
-				}
-				user := strings.TrimSpace(ins.Config.User)
-				if user == "" {
-					user = "root"
-				}
-				inspectRow(tr(lang, "User"), user, false)
-				if len(ins.Config.Env) > 0 {
-					envs := append([]string(nil), ins.Config.Env...)
-					sort.Strings(envs)
-					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start)).Children(func() {
-						typography.Caption(tr(lang, "Environment")).Style(s.Width(92), s.NoShrink(true), s.SingleLine(true))
-						ui.Column().Style(s.Grow(1), s.Basis(0), s.Gap(2)).Children(func() {
-							for _, kv := range envs {
-								ui.Text(kv).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…")).Tooltip(kv)
-							}
-						})
-					})
-				}
-			}
-		})
-	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 12), s.Gap(6))
 }
 
 func (a *App) openImageTagForm(source string) {
