@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/ELY-Open-Source/CrychicUI v1.1.1
 	github.com/containerd/errdefs v1.0.0
-	github.com/egoist/mygo v1.0.0-beta.15
+	github.com/egoist/mygo v1.0.0-beta.17
 	github.com/moby/moby/api v1.57.1
 	github.com/moby/moby/client v0.6.4
 )
