@@ -31,12 +31,14 @@ on the GPU with [MyGo](https://github.com/egoist/mygo)'s native `ui` package and
 [CrychicUI](https://github.com/ELY-Open-Source/CrychicUI) widgets. It is one Go
 binary — no webview, no Electron, no `docker` CLI.
 
-> **Status: 0.3.0.** Covers containers, Compose stacks (with aggregated logs),
-> images (grouped layers & files), volumes (with files), build cache, networks,
-> live events, storage disk usage, multi-daemon/context switching, `Cmd/Ctrl+K`
-> Quick Jump, full EN/中文 switching, menu bar tray controls, and a seven-tab
-> container detail view (overview, logs, 2×2 live stats, interactive shell,
-> expandable file tree, processes, and filesystem changes).
+> **Status: 0.5.0.** Covers containers (with Compose projects inline),
+> Compose stacks (with aggregated logs), images (grouped layers & files),
+> volumes, build cache, networks, live events, the Docker system overview,
+> multi-daemon/context switching, `Cmd/Ctrl+K` Quick Jump, toast notifications
+> for operation results, full EN/中文 switching, menu bar tray controls, a
+> self-drawn title bar that surfaces update checks, and a seven-tab container
+> detail view (overview, logs, 2×2 live stats, interactive shell, expandable
+> file tree, processes, and filesystem changes).
 
 ## Screenshots
 
@@ -59,9 +61,29 @@ Live stats and a real interactive terminal, on the container detail page:
 | --- | --- |
 | <img src="docs/screenshots/detail-overview.png" width="400" alt="Container overview"> | <img src="docs/screenshots/detail-logs.png" width="400" alt="Container logs"> |
 
-| Events | Images |
+| Files | Changes |
 | --- | --- |
-| <img src="docs/screenshots/events.png" width="400" alt="Live Docker events"> | <img src="docs/screenshots/images.png" width="400" alt="Images list"> |
+| <img src="docs/screenshots/detail-files.png" width="400" alt="Container file browser"> | <img src="docs/screenshots/detail-changes.png" width="400" alt="Container filesystem changes"> |
+
+| Compose | Images |
+| --- | --- |
+| <img src="docs/screenshots/compose.png" width="400" alt="Compose stacks"> | <img src="docs/screenshots/images.png" width="400" alt="Images list"> |
+
+| Image details | Image layers |
+| --- | --- |
+| <img src="docs/screenshots/image-detail.png" width="400" alt="Image details and runtime settings"> | <img src="docs/screenshots/image-layers.png" width="400" alt="Image layer history"> |
+
+| Volumes | Networks |
+| --- | --- |
+| <img src="docs/screenshots/volumes.png" width="400" alt="Volumes list"> | <img src="docs/screenshots/networks.png" width="400" alt="Networks list"> |
+
+| Events | System |
+| --- | --- |
+| <img src="docs/screenshots/events.png" width="400" alt="Live Docker events"> | <img src="docs/screenshots/system.png" width="400" alt="Docker system overview"> |
+
+| Quick Jump | Pull / Search |
+| --- | --- |
+| <img src="docs/screenshots/quick-jump.png" width="400" alt="Quick Jump palette"> | <img src="docs/screenshots/pull-image.png" width="400" alt="Pull or search an image"> |
 
 | Run container |
 | --- |
@@ -69,16 +91,20 @@ Live stats and a real interactive terminal, on the container detail page:
 
 </details>
 
+The 简体中文 README shows the same screens in Chinese.
+
 ## Features
 
 - **Containers** — sortable table of name, image, state, status and ports;
   text search plus All / Running / Stopped state filter; Start, Stop, Restart,
   Pause / Unpause, Rename and Remove; multi-select bulk actions (Start, Stop,
-  Restart, Remove); Prune stopped containers. Clicking a name opens the
-  container's detail page.
+  Restart, Remove); Prune stopped containers. Compose projects fold into the
+  list with their own badges and a toggle that hides or shows them. Clicking a
+  name opens the container's detail page.
 - **Compose** — groups containers automatically by `com.docker.compose.project`
   labels into collapsible stacks with working directory info, running/total
-  badges, and project-wide Start, Stop, Restart and Remove actions.
+  badges, and project-wide Start, Stop, Restart and Remove actions, plus a
+  dedicated project page with an overview, aggregated logs and a shell.
 - **Container detail** — seven tabs that start their work on demand and stop it
   when you leave, plus Pause / Unpause, Rename, Commit to image, and live
   Limits update (memory, CPUs, restart policy):
@@ -95,15 +121,18 @@ Live stats and a real interactive terminal, on the container detail page:
     by MyGo's terminal plugin (libghostty-vt).
   - **Files** — container filesystem browser with directory navigation, inline
     text preview (up to 256 KiB with binary detection), Copy, Download and
-    Upload.
+    Upload. The tree keeps its scroll position and expanded folders while a
+    file is previewed.
   - **Processes** — live `top` process list inside the container.
   - **Changes** — writable-layer filesystem diff (Added / Modified / Deleted).
 - **Events** — the daemon's live event stream with Pause, Resume and Clear;
   the last 500 events stay in memory, and stream errors show inline.
 - **Images** — sortable table with filter, multi-select bulk remove, quick
-  **Run**, Docker Hub **Search**, **Pull** with progress bar and cancel,
-  **Load .tar**, Prune dangling images, and an Image detail view (**Info**,
-  **Layers** history, **Tag**, **Save .tar**).
+  **Run**, a floating **Pull / Search** panel that reads from the local cache
+  or Docker Hub, **Pull** with progress bar and cancel, **Load .tar**, Prune
+  dangling images, and an Image detail view (**Info** with the runtime
+  settings grouped next to the image facts, **Layers** history with the
+  selected layer highlighted, **Files**, **Tag**, **Save .tar**).
 - **Volumes** — sortable table with filter, multi-select bulk remove,
   **Create volume**, **Prune**, and Volume detail (mountpoint, used-by
   containers, labels).
@@ -111,11 +140,24 @@ Live stats and a real interactive terminal, on the container detail page:
   predefined `bridge` / `host` / `none`), **Create network**, **Prune**, and
   Network detail (IPAM subnet/gateway, labels, and online Connect / Disconnect
   of containers).
-- **Storage** — daemon system info, `system df` disk usage breakdown (Images,
-  Containers, Volumes, Build cache) and one-click **Reclaim space**.
+- **Builds** — the BuildKit build cache with search, a usage filter, a step
+  detail drawer and Prune.
+- **System** — `system df` disk usage breakdown (Images, Containers, Volumes,
+  Build cache) with one-click **Reclaim space**, the daemon's own info, its
+  warnings, and expandable details for the host, storage, runtime, plugins
+  and security.
 - **Run container** — form for image, name, command, environment variables,
   port mappings, volume mounts, working directory, restart policy and
-  auto-start.
+  auto-start, with the local and Docker Hub image pickers in popovers.
+- **Quick Jump** — `Cmd/Ctrl+K` opens a palette over containers, their logs
+  and shells, Compose projects, images, volumes and commands; the wheel
+  scrolls it and the selected entry stays in view.
+- **Unified buttons and toasts** — every toolbar uses the same buttons: icons
+  only in narrow windows, icons plus labels once there is room. Operation
+  results arrive as toasts instead of banners.
+- **Custom title bar** — a 40px self-drawn title bar with the Quick Jump
+  field, the language and theme switches, and a badge when a new version is
+  available.
 - **Multi-daemon switcher & menu bar tray** — switch between `DOCKER_HOST`,
   Docker CLI contexts, OrbStack, Kiri, Colima, Docker Desktop or custom
   endpoints from the status bar without restarting; native menu bar tray with
@@ -203,19 +245,21 @@ Project layout:
 ├── resources/icon.png       app icon
 ├── docs/
 │   ├── branding/            logo, mark and icon sources (render.sh regenerates PNGs)
-│   └── screenshots/         the images in this README
+│   └── screenshots/         the images in this README (zh/ holds the 中文 set)
 ├── scripts/                 version check and MyGo upgrade
 └── .github/workflows/       CI (ci.yml) and tagged releases (release.yml)
 ```
 
-`internal/app` holds the window and sidebar (`view.go`), the lists
-(`containers.go`, `images.go`, `volumes.go`, `networks.go`, `events.go`), the
-detail page and its tabs (`container_detail.go`, `logs.go`, `stats.go`,
-`terminal.go`), the Run container form (`create.go`), pull progress
-(`pull.go`), auto-refresh (`autorefresh.go`) and the confirmation dialogs
-(`dialogs.go`). `internal/docker` resolves the daemon endpoint, negotiates the
-API version, and returns typed user-presentable errors (`*docker.Error` with a
-`Kind`) instead of panicking.
+`internal/app` holds the window, the self-drawn title bar and the sidebar
+(`app.go`, `view.go`), the lists (`containers.go`, `compose.go`, `images.go`,
+`volumes.go`, `networks.go`, `builds.go`, `events.go`), the detail pages and
+their tabs (`container_detail.go`, `logs.go`, `stats.go`, `terminal.go`,
+`files.go`), the Run container form (`create.go`), pull progress (`pull.go`),
+the Quick Jump palette (`palette.go`), the system overview (`system.go`),
+auto-refresh (`autorefresh.go`) and the dialogs and toasts (`dialogs.go`).
+`internal/docker` resolves the daemon endpoint, negotiates the API version,
+and returns typed user-presentable errors (`*docker.Error` with a `Kind`)
+instead of panicking.
 
 ## Releasing
 

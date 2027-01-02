@@ -31,14 +31,15 @@ Dockhand 直接与 Docker Engine API 通信，用 [MyGo](https://github.com/egoi
 组件在 GPU 上绘制整个界面。它是一个 Go 二进制文件——没有 WebView，没有
 Electron，也不依赖 `docker` 命令行。
 
-> **状态：0.3.0。** 已覆盖容器、Compose 项目（含聚合日志）、镜像（含分层剖析与文件树）、
-> 卷（含文件树）、构建缓存、网络、实时事件、存储空间统计、多引擎/Context 热切换、
-> `Cmd/Ctrl+K` 快速跳转、全量中英文实时切换、系统托盘控制，以及七标签页容器详情
+> **状态：0.5.0。** 已覆盖容器（内嵌展示 Compose 项目）、Compose 项目（含聚合日志）、
+> 镜像（含分层剖析与文件树）、存储卷、构建缓存、网络、实时事件、Docker 系统总览、
+> 多引擎/Context 热切换、`Cmd/Ctrl+K` 快速跳转、操作结果 toast 提示、全量中英文实时切换、
+> 系统托盘控制、可显示新版本提示的自绘标题栏，以及七标签页容器详情
 > （概览、日志、2×2 实时监控、多 Shell 交互式终端、可展开文件树、进程与文件系统变更）。
 
 ## 截图
 
-容器列表，带搜索、行内操作和 Run container 按钮：
+容器列表，带搜索、行内操作和「运行容器」按钮：
 
 <p align="center">
   <img src="docs/screenshots/containers.png" width="860" alt="容器列表">
@@ -57,9 +58,29 @@ Electron，也不依赖 `docker` 命令行。
 | --- | --- |
 | <img src="docs/screenshots/detail-overview.png" width="400" alt="容器概览"> | <img src="docs/screenshots/detail-logs.png" width="400" alt="容器日志"> |
 
-| 事件 | 镜像 |
+| 文件 | 变更 |
 | --- | --- |
-| <img src="docs/screenshots/events.png" width="400" alt="实时 Docker 事件"> | <img src="docs/screenshots/images.png" width="400" alt="镜像列表"> |
+| <img src="docs/screenshots/detail-files.png" width="400" alt="容器文件浏览器"> | <img src="docs/screenshots/detail-changes.png" width="400" alt="容器文件系统变更"> |
+
+| Compose | 镜像 |
+| --- | --- |
+| <img src="docs/screenshots/compose.png" width="400" alt="Compose 项目"> | <img src="docs/screenshots/images.png" width="400" alt="镜像列表"> |
+
+| 镜像详情 | 镜像层 |
+| --- | --- |
+| <img src="docs/screenshots/image-detail.png" width="400" alt="镜像详情与运行方式"> | <img src="docs/screenshots/image-layers.png" width="400" alt="镜像层历史"> |
+
+| 存储卷 | 网络 |
+| --- | --- |
+| <img src="docs/screenshots/volumes.png" width="400" alt="存储卷列表"> | <img src="docs/screenshots/networks.png" width="400" alt="网络列表"> |
+
+| 事件 | 系统 |
+| --- | --- |
+| <img src="docs/screenshots/events.png" width="400" alt="实时 Docker 事件"> | <img src="docs/screenshots/system.png" width="400" alt="Docker 系统总览"> |
+
+| 快速跳转 | 拉取 / 搜索 |
+| --- | --- |
+| <img src="docs/screenshots/quick-jump.png" width="400" alt="快速跳转面板"> | <img src="docs/screenshots/pull-image.png" width="400" alt="拉取或搜索镜像"> |
 
 | 运行容器 |
 | --- |
@@ -67,13 +88,17 @@ Electron，也不依赖 `docker` 命令行。
 
 </details>
 
+截图中的界面为英文版本。
+
 ## 功能
 
 - **容器** — 支持列排序的表格（名称、镜像、状态、运行状态、端口）；关键字搜索与
   All / Running / Stopped 状态筛选；启动、停止、重启、暂停/恢复、重命名和删除；
-  多选批量操作与一键清理（Prune）已停止容器。
+  多选批量操作与一键清理（Prune）已停止容器。Compose 项目直接内嵌在列表中，
+  带独立徽标，并可一键隐藏或展开。
 - **Compose** — 自动按 `com.docker.compose.project` 标签分组展示 Compose 栈、
-  运行状态和工作目录，支持折叠展开以及项目级一键 Start / Stop / Restart / Remove。
+  运行状态和工作目录，支持折叠展开以及项目级一键 Start / Stop / Restart / Remove，
+  另有独立的项目页，包含概览、聚合日志和交互式终端。
 - **容器详情** — 七个按需启停的标签页，以及暂停/恢复、重命名、**Commit** 提交为
   镜像和在线修改 **Limits**（内存上限、CPU 与重启策略）：
   - **概览** — 完整 Inspect 摘要、一键复制 ID、点击已映射端口在浏览器打开、
@@ -83,26 +108,38 @@ Electron，也不依赖 `docker` 命令行。
   - **监控** — 每 2 秒采样的 CPU、内存、网络、PID 和块 I/O，附带可悬停的 CPU 历史曲线。
   - **终端** — 基于 MyGo libghostty-vt 的原生交互式 Docker exec TTY 终端。
   - **文件** — 容器文件系统浏览器，支持目录导航、文本在线预览（上限 256 KiB，自动
-    识别二进制文件）、复制、下载到本地与上传进容器。
+    识别二进制文件）、复制、下载到本地与上传进容器；预览文件时文件树会保持滚动
+    位置和已展开的目录。
   - **进程（Processes）** — 查看容器内实时进程列表（`top`）。
   - **变更（Changes）** — 查看容器读写层文件改动（Added / Modified / Deleted）。
 - **事件** — 守护进程实时事件流，支持暂停、恢复和清空（保留最近 500 条）。
 - **镜像** — 支持列排序、过滤、多选批量删除、一键 **Run** 启动、Docker Hub
   **Search** 搜索、带进度条和取消按钮的 **Pull**、**Load .tar** 导入、清理悬空镜像，
-  以及镜像详情页（**Info**、**Layers** 构建层历史、**Tag**、**Save .tar** 导出）。
+  以及镜像详情页（**信息** 与运行方式并排分组、**镜像层** 构建层历史并高亮选中层、
+  **文件**、**Tag**、**Save .tar** 导出）。本地镜像与 Hub 搜索都放在浮窗里完成。
 - **卷** — 支持列排序、过滤、多选批量删除、**Create volume**、**Prune** 以及卷详情页
   （挂载点、使用容器跳转与标签）。
 - **网络** — 支持列排序、过滤、多选批量删除（自动保护内置 `bridge`/`host`/`none`）、
   **Create network**、**Prune** 以及网络详情页（子网/网关、标签、在线连接/断开容器）。
-- **存储与系统（Storage）** — 展示 Docker 守护进程信息、`system df` 磁盘占用明细
-  与一键 **Reclaim space** 空间回收。
+- **构建缓存（Builds）** — 查看 BuildKit 构建缓存，支持搜索、使用状态筛选、
+  构建步骤详情抽屉与清理。
+- **系统（System）** — 展示 `system df` 磁盘占用明细与一键 **Reclaim space** 空间回收、
+  Docker 守护进程信息与告警，并可展开查看宿主环境、存储、运行时、插件与安全信息。
 - **运行容器** — 支持镜像、名称、命令、环境变量、端口映射、卷挂载、工作目录、重启
-  策略和自动启动。
+  策略和自动启动，镜像选择使用本地与 Docker Hub 浮窗。
+- **快速跳转（Quick Jump）** — `Cmd/Ctrl+K` 打开的面板可搜索容器、日志、终端、
+  Compose 项目、镜像、存储卷与命令，支持滚轮滚动并保持键盘选中项可见。
+- **统一按钮与 toast** — 所有界面的工具栏按钮统一设计：界面窄时只显示图标，
+  宽时显示图标和名称；操作结果统一以 toast 提示。
+- **自绘标题栏** — 40px 自绘标题栏，集成快速跳转输入框、语言与主题切换，
+  有新版本时在标题栏显示更新提示。
 - **多端点热切换 & 系统托盘** — 状态栏支持热切换 `DOCKER_HOST`、Docker CLI contexts、
   OrbStack、Kiri、Colima、Docker Desktop 或自定义端点；菜单栏托盘支持快捷启停容器。
 - **主题、语言、快捷键与持久化** — 支持跟随系统/浅色/深色主题切换、中英文界面切换、
   `Cmd/Ctrl+F` 聚焦当前列表、日志或文件的筛选框并选中已有内容，
   `Cmd/Ctrl+R` 刷新、`Esc` 返回。偏好设置自动保存到本地配置文件。
+- **自动刷新与内置更新** — 5 秒自动刷新开关（打开浮窗时暂停），并支持
+  「检查更新…」签名更新。
 
 ## 安装
 
@@ -180,11 +217,13 @@ gofmt -l .                       # 应无输出
 └── .github/workflows/       CI（ci.yml）和标签发布（release.yml）
 ```
 
-`internal/app` 包含窗口和侧边栏（`view.go`）、各个列表（`containers.go`、
-`images.go`、`volumes.go`、`networks.go`、`events.go`）、详情页及其标签页
-（`container_detail.go`、`logs.go`、`stats.go`、`terminal.go`）、运行容器
-表单（`create.go`）、拉取进度（`pull.go`）、自动刷新（`autorefresh.go`）和
-确认对话框（`dialogs.go`）。`internal/docker` 负责解析守护进程端点、协商
+`internal/app` 包含窗口、自绘标题栏和侧边栏（`app.go`、`view.go`）、各个列表
+（`containers.go`、`compose.go`、`images.go`、`volumes.go`、`networks.go`、
+`builds.go`、`events.go`）、详情页及其标签页（`container_detail.go`、
+`logs.go`、`stats.go`、`terminal.go`、`files.go`）、运行容器表单（`create.go`）、
+拉取进度（`pull.go`）、快速跳转面板（`palette.go`）、系统总览（`system.go`）、
+自动刷新（`autorefresh.go`）和对话框与 toast（`dialogs.go`）。
+`internal/docker` 负责解析守护进程端点、协商
 API 版本，并返回带类型的、可直接展示给用户的错误（带 `Kind` 的
 `*docker.Error`），而不是 panic。
 
